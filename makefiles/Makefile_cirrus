@@ -1,6 +1,14 @@
 # SPDX-License-Identifier: GPL-2.0
 subdir-ccflags-y += -I$(src)/../../common
 
+# newer kernels (eg 7.3.6, also as stable backports) changed hda_codec->jacktbl
+# from a struct snd_array to a linked list (jacktbl/jacktbl_last/jacktbl_used)
+# so detect which form the kernel headers we are building against use
+hda_jacktbl_list := $(shell grep -qs jacktbl_last $(srctree)/include/sound/hda_codec.h && echo y)
+ifeq ($(hda_jacktbl_list),y)
+ccflags-y += -DHDA_JACKTBL_LIST
+endif
+
 #snd-hda-codec-cs420x-y :=	cs420x.o
 #snd-hda-codec-cs421x-y :=	cs421x.o
 snd-hda-codec-cs8409-y :=	cs8409.o cs8409-tables.o
