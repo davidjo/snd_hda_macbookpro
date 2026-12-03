@@ -1824,6 +1824,8 @@ static void cs_8409_playback_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_c
 		// this is more equivalent to the cs_8409_playback_pcm_hook_cleanup_locked code
 		// and would block unsol responses during cs_8409_play_cleanup in addition to cs_8409_headplay_cleanup
 		mutex_lock(&spec->i2ccodeblock_lock);
+		spec->playing = 0;
+		spec->play_init_count = 0;
 		// for the moment have junky test here
 		if (spec->jack_present)
 		{
@@ -1833,10 +1835,14 @@ static void cs_8409_playback_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_c
 			//spec->block_unsol = 1;
 			// the big question is to lock here or to lock in the outer call
 			//mutex_lock(&spec->i2ccodeblock_lock);
-			// so dont think need to anything about capturing here
-			cs_8409_headplay_cleanup(codec);
+			// Keep shared headset ASP/CS42L83 alive while headset mic capture is active;
+			// capture CLEANUP will run cs_8409_headplay_cleanup() once capture ends.
+			if (!(spec->have_mike && spec->capturing))
+			{
+				cs_8409_headplay_cleanup(codec);
+				spec->headset_play_format_setup_needed = 1;
+			}
 			//mutex_unlock(&spec->i2ccodeblock_lock);
-			spec->headset_play_format_setup_needed = 1;
 		}
                 else
 		        cs_8409_play_cleanup(codec);
@@ -1848,9 +1854,6 @@ static void cs_8409_playback_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_c
 		//	codec_info(codec, "cs_8409_playback_pcm_hook - performing UNSOL responses\n");
 		//	cs_8409_perform_external_device_unsolicited_responses(codec);
 		//}
-		spec->play_init_count = 0;
-		// not sure of this position yet
-		spec->playing = 0;
         	power_chk = snd_hda_codec_read(codec, codec->core.afg, 0, AC_VERB_GET_POWER_STATE, 0);
 		myprintk("snd_hda_intel: command cs_8409_playback_pcm_hook power check 0x01 4 %d", power_chk);
 		myprintk("snd_hda_intel: command cs_8409_playback_pcm_hook HOOK CLEANUP end");
@@ -1919,6 +1922,7 @@ static void cs_8409_pcm_capture_pre_prepare_hook(struct hda_pcm_stream *hinfo, s
 		cs_8409_store_stream_format(codec, hinfo->nid, stream_tag, format);
 
 		// ensure the setup is only done once
+		// caller (cs_8409_capture_pcm_prepare) holds spec->i2ccodeblock_lock
 		if (spec->capture_init_count == 1) {
 
 		        myprintk("snd_hda_intel: command cs_8409_pcm_capture_pre_prepare_hook hinfo nid 0x%02x jack present %d have mike %d\n",hinfo->nid, spec->jack_present, spec->have_mike);
@@ -1927,7 +1931,6 @@ static void cs_8409_pcm_capture_pre_prepare_hook(struct hda_pcm_stream *hinfo, s
 			if (spec->jack_present) {
 				// NOTE - we may well not need this - not sure the capture prepare generates an unsol response
 				//spec->block_unsol = 1;
-				mutex_lock(&spec->i2ccodeblock_lock);
 				if (spec->have_mike)
 				{
 					// so it seems if we have a headset mike we always enable the
@@ -1954,22 +1957,23 @@ static void cs_8409_pcm_capture_pre_prepare_hook(struct hda_pcm_stream *hinfo, s
                                         // so can capture from the internal mike
                                         // has been tested and seems to work but I have not verified this
 					cs_8409_capture_setup(codec);
+					spec->intmike_capture_setup = 1;
 #endif
 				}
-				mutex_unlock(&spec->i2ccodeblock_lock);
 				// NOTE - still not fixed linein/lineout working - this may need
 				// changing here
 			}
-			else
+			else {
 				cs_8409_capture_setup(codec);
+				spec->intmike_capture_setup = 1;
+			}
+
+			myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook setup capture called");
+
+			spec->capturing = 0;
+
+			spec->capture_init = 1;
 		}
-
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook setup capture called");
-
-		spec->capturing = 0;
-
-
-		spec->capture_init = 1;
 	}
 }
 
@@ -2049,6 +2053,8 @@ static void cs_8409_capture_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_co
 		// this is more equivalent to the cs_8409_capture_pcm_hook_cleanup_locked code
 		// and would block unsol responses during cs_8409_capture_cleanup in addition to cs_8409_headcapture_cleanup
 		mutex_lock(&spec->i2ccodeblock_lock);
+		spec->capturing = 0;
+		spec->capture_init_count = 0;
 		// for the moment have junky test here
 		if (spec->jack_present)
 		{
@@ -2072,8 +2078,11 @@ static void cs_8409_capture_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_co
 			}
 			//mutex_unlock(&spec->i2ccodeblock_lock);
 		}
-                else
-		        cs_8409_capture_cleanup(codec);
+		if (spec->intmike_capture_setup)
+		{
+			cs_8409_capture_cleanup(codec);
+			spec->intmike_capture_setup = 0;
+		}
 		mutex_unlock(&spec->i2ccodeblock_lock);
 		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook done capture cleanup");
 		//spec->block_unsol = 0;
@@ -2082,9 +2091,6 @@ static void cs_8409_capture_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_co
 		//	codec_info(codec, "cs_8409_capture_pcm_hook - performing UNSOL responses\n");
 		//	cs_8409_perform_external_device_unsolicited_responses(codec);
 		//}
-		spec->capture_init_count = 0;
-		// not sure of this position yet
-		spec->capturing = 0;
 		power_chk = snd_hda_codec_read(codec, codec->core.afg, 0, AC_VERB_GET_POWER_STATE, 0);
 		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook power check 0x01 4 %d", power_chk);
 		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook HOOK CLEANUP end");

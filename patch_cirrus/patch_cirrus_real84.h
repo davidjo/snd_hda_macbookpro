@@ -3248,12 +3248,13 @@ static void cs_8409_playstop_real(struct hda_codec *codec)
 
         cs_8409_amps_disable_streaming(codec);
 
-
-        //snd_hda_codec_write(codec, codec->core.afg, 0, AC_VERB_SET_POWER_STATE, 0x00000003); // 0x00170503
-        hda_set_node_power_state(codec, codec->core.afg, AC_PWRST_D3);
-
-        // weird - why set the inputs to powered off when stop playing??
-        cs_8409_inputs_power_nids_off(codec);
+        /*
+         * Do not force AFG to D3 or power down input NIDs (0x22/0x23) when
+         * playback stops: an independent capture stream (e.g. internal DMIC)
+         * may still be active. HDA runtime PM suspends AFG once all streams
+         * are idle, and cs_8409_capturestop_real() powers down input NIDs
+         * when capture ends.
+         */
 
 
         // this is now going to run under mutex lock set in cs_8409_pcm_playback_pre_prepare_hook so nothing needed here
@@ -4848,8 +4849,9 @@ static void cs_8409_plugin_event_continued(struct hda_codec *codec)
                 if (spec->headset_phase >= 2)
                 {
 
-                        // ensure the intmike/linein nids are powered off
-                        cs_8409_inputs_power_nids_off(codec);
+                        // ensure the intmike/linein nids are powered off if not capturing
+                        if (!spec->capturing)
+                                cs_8409_inputs_power_nids_off(codec);
 
 
                         retval = cs42l83_headphone_sense(codec);
@@ -5660,7 +5662,7 @@ static void cs_8409_unplug_handle_disconnect(struct hda_codec *codec)
                 //unplug_sync_converters2_on(codec);
 
 
-                if (!(spec->have_mike))
+                if (!(spec->have_mike) && !spec->capturing)
                 {
                         cs_8409_inputs_power_nids_off(codec);
                 }
@@ -5706,13 +5708,13 @@ static void cs_8409_unplug_handle_disconnect(struct hda_codec *codec)
 
                         if (spec->playing)
                         {
-                                if (!(spec->have_mike))
+                                if (!(spec->have_mike) && !spec->capturing)
                                 {
                                         cs_8409_inputs_power_nids_off(codec);
                                 }
                         }
 
-                        if (spec->have_mike)
+                        if (spec->have_mike && !spec->capturing)
                                 cs_8409_inputs_power_nids_off(codec);
 
 
