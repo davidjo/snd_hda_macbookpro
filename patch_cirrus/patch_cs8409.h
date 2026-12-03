@@ -496,6 +496,7 @@ struct cs8409_spec {
 
 	int play_init_count;
 	int capture_init_count;
+	int intmike_capture_setup;
 
 
 	// new item to limit times we redo unmute/play

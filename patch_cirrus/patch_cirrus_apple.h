@@ -569,6 +569,7 @@ struct cs8409_apple_spec {
 
         int play_init_count;
         int capture_init_count;
+        int intmike_capture_setup;
 
 	// new item to limit times we redo unmute/play
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
@@ -827,6 +828,8 @@ static int cs_8409_capture_pcm_prepare(struct hda_pcm_stream *hinfo,
 
         mycodec_info(codec, "cs_8409_capture_pcm_prepare\n");
 
+        mutex_lock(&spec->i2ccodeblock_lock);
+
         mycodec_info(codec, "cs_8409_capture_pcm_prepare: NID=0x%x, stream=0x%x, format=0x%x\n",
                   hinfo->nid, stream_tag, format);
 
@@ -880,6 +883,8 @@ static int cs_8409_capture_pcm_prepare(struct hda_pcm_stream *hinfo,
 	// note this hook if defined also needs to switch between the 2 versions of input!!
         if (spec->gen.pcm_capture_hook)
                 spec->gen.pcm_capture_hook(hinfo, codec, substream, HDA_GEN_PCM_ACT_PREPARE);
+
+        mutex_unlock(&spec->i2ccodeblock_lock);
 
         mycodec_info(codec, "cs_8409_capture_pcm_prepare end\n");
 
@@ -1914,6 +1919,10 @@ void cs_8409_cs42l83_mark_jack(struct hda_codec *codec)
                 //cs_8409_apple_call_jack_callback(codec, res, event);
                 //snd_hda_jack_report_sync(codec);
         }
+
+        event = snd_hda_jack_tbl_get_mst(codec, CS8409_CS42L83_HP_MIC_PIN_NID, 0);
+        if (event)
+                event->jack_dirty = 1;
 
         // note that the Dell fixups do calls to snd_hda_jack_unsol_event for each jack nid
         // so we have multiple calls to snd_hda_jack_report_sync
@@ -3093,9 +3102,9 @@ static int cs8409_cs42l83_exec_verb(struct hdac_device *dev, unsigned int cmd, u
                         //dump_stack();
 			//myprintk("snd_hda_intel: cs 8409 exec verb pin sense 0x%04x %d\n", nid, cs42l83->mic_jack_in);
                         //*res = (cs42l83->mic_jack_in) ? AC_PINSENSE_PRESENCE : 0;
-                        // initially use my jack_present flag integer
-			myprintk("snd_hda_intel: cs 8409 exec verb pin sense 0x%04x %d\n", nid, spec->jack_present);
-                        *res = (spec->jack_present) ? AC_PINSENSE_PRESENCE : 0;
+                        // only report headset mic present when a headset with mic is plugged in
+			myprintk("snd_hda_intel: cs 8409 exec verb pin sense 0x%04x %d %d\n", nid, spec->jack_present, spec->have_mike);
+                        *res = (spec->jack_present && spec->have_mike) ? AC_PINSENSE_PRESENCE : 0;
                         return 0;
                 }
         } else if (nid == spec->linein_nid) {
@@ -3682,6 +3691,7 @@ static int patch_cs8409_apple(struct hda_codec *codec)
 
        spec->play_init_count = 0;
        spec->capture_init_count = 0;
+       spec->intmike_capture_setup = 0;
 
        // init the last play time
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 8, 0)
