@@ -1823,6 +1823,7 @@ static void cs_8409_playback_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_c
 		myprintk("snd_hda_intel: command cs_8409_playback_pcm_hook jack_present %d\n",spec->jack_present);
 		// this is more equivalent to the cs_8409_playback_pcm_hook_cleanup_locked code
 		// and would block unsol responses during cs_8409_play_cleanup in addition to cs_8409_headplay_cleanup
+		snd_hda_power_up_pm(codec);
 		mutex_lock(&spec->i2ccodeblock_lock);
 		// for the moment have junky test here
 		if (spec->jack_present)
@@ -1841,6 +1842,7 @@ static void cs_8409_playback_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_c
                 else
 		        cs_8409_play_cleanup(codec);
 		mutex_unlock(&spec->i2ccodeblock_lock);
+		snd_hda_power_down_pm(codec);
 		myprintk("snd_hda_intel: command cs_8409_playback_pcm_hook done play down");
 		//spec->block_unsol = 0;
 		//if (!list_empty(&spec->unsol_list))
@@ -1927,6 +1929,7 @@ static void cs_8409_pcm_capture_pre_prepare_hook(struct hda_pcm_stream *hinfo, s
 			if (spec->jack_present) {
 				// NOTE - we may well not need this - not sure the capture prepare generates an unsol response
 				//spec->block_unsol = 1;
+				snd_hda_power_up_pm(codec);
 				mutex_lock(&spec->i2ccodeblock_lock);
 				if (spec->have_mike)
 				{
@@ -1957,6 +1960,7 @@ static void cs_8409_pcm_capture_pre_prepare_hook(struct hda_pcm_stream *hinfo, s
 #endif
 				}
 				mutex_unlock(&spec->i2ccodeblock_lock);
+				snd_hda_power_down_pm(codec);
 				// NOTE - still not fixed linein/lineout working - this may need
 				// changing here
 			}
@@ -2048,6 +2052,7 @@ static void cs_8409_capture_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_co
 		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook jack_present %d\n",spec->jack_present);
 		// this is more equivalent to the cs_8409_capture_pcm_hook_cleanup_locked code
 		// and would block unsol responses during cs_8409_capture_cleanup in addition to cs_8409_headcapture_cleanup
+		snd_hda_power_up_pm(codec);
 		mutex_lock(&spec->i2ccodeblock_lock);
 		// for the moment have junky test here
 		if (spec->jack_present)
@@ -2075,6 +2080,7 @@ static void cs_8409_capture_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_co
                 else
 		        cs_8409_capture_cleanup(codec);
 		mutex_unlock(&spec->i2ccodeblock_lock);
+		snd_hda_power_down_pm(codec);
 		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook done capture cleanup");
 		//spec->block_unsol = 0;
 		//if (!list_empty(&spec->unsol_list))

@@ -798,7 +798,8 @@ static int cs_8409_playback_pcm_prepare(struct hda_pcm_stream *hinfo,
 
         mycodec_info(codec, "cs_8409_playback_pcm_prepare\n");
 
-        // try full outer function lock for the moment
+        // Wake codec before acquiring i2ccodeblock_lock to prevent runtime-PM lock inversion
+        snd_hda_power_up_pm(codec);
         mutex_lock(&spec->i2ccodeblock_lock);
 
         mycodec_info(codec, "cs_8409_playback_pcm_prepare: NID=0x%x, stream=0x%x, format=0x%x\n",
@@ -827,6 +828,7 @@ static int cs_8409_playback_pcm_prepare(struct hda_pcm_stream *hinfo,
                         spec->gen.pcm_playback_hook(hinfo, codec, substream, HDA_GEN_PCM_ACT_PREPARE);
 
         mutex_unlock(&spec->i2ccodeblock_lock);
+        snd_hda_power_down_pm(codec);
 
         mycodec_info(codec, "cs_8409_playback_pcm_prepare end\n");
         return err;
@@ -2883,6 +2885,8 @@ static void cs_8409_cs42l83_unsol_event_handler(struct hda_codec *codec, unsigne
         // see if adding an hda verb call here gets the resume function called
         // not according to the logs where 2 or 3 read_gpio_status_checks from the above call stack
         // do not trigger the resume function
+        snd_hda_power_up_pm(codec);
+
         retval = read_gpio_status_check(codec);
 
         // debug check power state
@@ -2909,6 +2913,8 @@ static void cs_8409_cs42l83_unsol_event_handler(struct hda_codec *codec, unsigne
         // dont have any linein enable examples
 
 	cs_8409_cs42l83_unsolicited_response(codec, unsol_res);
+
+        snd_hda_power_down_pm(codec);
 
 
         // we seem to get a weird UNSOL interrupt during initialization - we want to skip the following
