@@ -4910,6 +4910,7 @@ static void cs_8409_plugin_event_continued(struct hda_codec *codec)
 static void cs_8409_plugin_handle_detect(struct hda_codec *codec);
 //static void cs_8409_plugin_complete_detect(struct hda_codec *codec);
 static void cs_8409_plugin_complete_detect(struct hda_codec *codec, int unplug);
+static void cs_8409_unplug_handle_disconnect(struct hda_codec *codec);
 
 
 static void cs_8409_headset_plugin_event(struct hda_codec *codec)
@@ -4965,6 +4966,22 @@ static void cs_8409_headset_plugin_event(struct hda_codec *codec)
         cs_8409_plugin_complete_detect(codec,1);
 
         mycodec_info(codec, "cs_8409_headset_plugin_event post plugin complete_detect\n");
+
+        // The tip-sense plug interrupt fired but the headphone was gone again by the
+        // time complete_detect sensed it (plug pulled within the 1800 ms above, or a
+        // partial insertion/bounce). complete_detect then only clears jack_present:
+        // OSX calls handleJackDisconnectUR here, which was unimplemented. Without it
+        // no unplug interrupt is ever armed (that only happens in the sensed branch),
+        // so jack detection stops and the speakers stay silent until the stream is
+        // reopened. Run the normal unplug handling instead: it re-arms plug
+        // detection, reports the jack and, if playing, sets the speaker amps up
+        // again. Same context and lock as the TIP_SENSE_UNPLUG path.
+        if (spec->jack_present == 0)
+        {
+                dev_info(hda_codec_dev(codec), "cs_8409_headset_plugin_event headphone gone before detect completed - handling as unplug\n");
+                cs_8409_cs42l83_mark_jack(codec);
+                cs_8409_unplug_handle_disconnect(codec);
+        }
 
         spec->headset_phase = 3;
 
