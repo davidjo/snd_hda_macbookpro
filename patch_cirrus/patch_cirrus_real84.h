@@ -3590,6 +3590,7 @@ static int cs_8409_read_status_and_clear_interrupt(struct hda_codec *codec)
         int retval = 0;
         int retint = 0;
         int last_retint = 0;
+        int all_retint = 0;
         int loopmax = 11;
         int loopcnt = 0;
 
@@ -3614,6 +3615,14 @@ static int cs_8409_read_status_and_clear_interrupt(struct hda_codec *codec)
         {
 
                 retint = cs42l83_read_status_and_clear_interrupt(codec);
+
+                // The CS42L83 interrupt status registers (0x1308, 0x1b7b, 0x1b7c) are
+                // sticky and cleared on read, so each read only returns what latched
+                // since the previous one. Keep every bit seen: returning only the last
+                // read dropped earlier events, e.g. a TIP_SENSE_UNPLUG read as
+                // 0x00a00400 followed by 0x00000400 - the unplug was never handled,
+                // the jack stayed "present" and the speakers silent.
+                all_retint |= retint;
 
                 codec_info(codec, "cs_8409_read_status_and_clear_interrupt - UNSOL status 0x%08x\n",retint);
 
@@ -3643,9 +3652,9 @@ static int cs_8409_read_status_and_clear_interrupt(struct hda_codec *codec)
 
         }
 
-        codec_info(codec, "cs_8409_read_status_and_clear_interrupt 0x%08x end\n",retint);
+        codec_info(codec, "cs_8409_read_status_and_clear_interrupt 0x%08x end\n",all_retint);
 
-        return retint;
+        return all_retint;
 }
 
 static int cs42l83_read_status_and_clear_interrupt(struct hda_codec *codec)
