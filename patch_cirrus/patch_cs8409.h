@@ -417,6 +417,11 @@ struct cs8409_spec {
 	int codec_suspended;
 	int subcodec_suspended;
 
+	// GPIO mask and direction as the boot setup left them
+	// resume compares the codec against these to see if it lost its setup
+	unsigned int boot_gpio_mask;
+	unsigned int boot_gpio_dir;
+
 	// add in specific nids for the intmike and linein as they seem to swap
 	// between macbook pros (14,3) and imacs (18,3)
 	int intmike_nid;
@@ -465,6 +470,9 @@ struct cs8409_spec {
 
 	// set when capturing for plug/unplug events while capturing
 	int capturing;
+
+	// the adc whose codec side the running capture has set up (0x1a headset mike, else internal mike), 0 if none
+	hda_nid_t capture_adc;
 
 	// changing coding - OSX sets up the format on plugin
 	// then does some minimal setup when start play

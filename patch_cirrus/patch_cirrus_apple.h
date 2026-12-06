@@ -490,6 +490,11 @@ struct cs8409_apple_spec {
 	int codec_suspended;
 	int subcodec_suspended;
 
+	// GPIO mask and direction as the boot setup left them
+	// resume compares the codec against these to see if it lost its setup
+	unsigned int boot_gpio_mask;
+	unsigned int boot_gpio_dir;
+
 	// add in specific nids for the intmike and linein as they seem to swap
 	// between macbook pros (14,3) and imacs (18,3)
 	int intmike_nid;
@@ -538,6 +543,9 @@ struct cs8409_apple_spec {
 
 	// set when capturing for plug/unplug events while capturing
 	int capturing;
+
+	// the adc whose codec side the running capture has set up (0x1a headset mike, else internal mike), 0 if none
+	hda_nid_t capture_adc;
 
 	// changing coding - OSX sets up the format on plugin
 	// then does some minimal setup when start play
@@ -814,6 +822,17 @@ static void cs_8409_pcm_capture_pre_prepare_hook(struct hda_pcm_stream *hinfo, s
                                int action);
 
 
+// with dyn_adc_switch there is a single capture pcm whose hinfo->nid is adc_nids[0]
+// - the adc actually wanted follows the Capture Source as in dyn_adc_capture_pcm_prepare
+static hda_nid_t cs_8409_capture_adc(struct hda_codec *codec)
+{
+        struct hda_gen_spec *spec = codec->spec;
+
+        if (spec->dyn_adc_switch)
+                return spec->adc_nids[spec->dyn_adc_idx[spec->cur_mux[0]]];
+        return spec->adc_nids[0];
+}
+
 // this is a copy from capture_pcm_prepare in hda_generic.c
 // NOTA BENE - if capture_pcm_prepare is changed in hda_generic.c then
 // those changes must be re-implemented here
@@ -824,11 +843,21 @@ static int cs_8409_capture_pcm_prepare(struct hda_pcm_stream *hinfo,
                                struct snd_pcm_substream *substream)
 {
         struct cs8409_apple_spec *spec = codec->spec;
+        hda_nid_t adc = cs_8409_capture_adc(codec);
 
         mycodec_info(codec, "cs_8409_capture_pcm_prepare\n");
 
-        mycodec_info(codec, "cs_8409_capture_pcm_prepare: NID=0x%x, stream=0x%x, format=0x%x\n",
-                  hinfo->nid, stream_tag, format);
+        // the whole prepare under the lock, as the playback prepare: a jack event
+        // must not change the input between the setup and the stream
+        mutex_lock(&spec->i2ccodeblock_lock);
+
+        mycodec_info(codec, "cs_8409_capture_pcm_prepare: NID=0x%x, adc=0x%x, stream=0x%x, format=0x%x\n",
+                  hinfo->nid, adc, stream_tag, format);
+
+        // the generic dyn_adc cleanup and dyn_adc_pcm_resetup work on cur_adc
+        spec->gen.cur_adc = adc;
+        spec->gen.cur_adc_stream_tag = stream_tag;
+        spec->gen.cur_adc_format = format;
 
 
         cs_8409_pcm_capture_pre_prepare_hook(hinfo, codec, stream_tag, format, substream,
@@ -843,7 +872,7 @@ static int cs_8409_capture_pcm_prepare(struct hda_pcm_stream *hinfo,
 	//        - so as the format here is same (or at least should be!!) as that setup there is no format difference to that
 	//        cached and snd_hda_coded_setup_stream does nothing
 
-	if (hinfo->nid == spec->intmike_adc_nid)
+	if (adc == spec->intmike_adc_nid)
 	{
 
 	// so this is getting stranger and stranger
@@ -858,20 +887,20 @@ static int cs_8409_capture_pcm_prepare(struct hda_pcm_stream *hinfo,
 	// (is the internal mike a fake 24 bits - ie its actually 16 bits but stuffed in the low end of the
 	//  24 bits - hence low volume - preliminary scaling attempts in audacity suggest this might be true!!)
 
-        snd_hda_codec_setup_stream(codec, hinfo->nid, stream_tag, 0, format);
+        snd_hda_codec_setup_stream(codec, adc, stream_tag, 0, format);
 
 	}
-	else if (hinfo->nid == 0x1a)
+	else if (adc == 0x1a)
 	{
 
 	// do we need a pre-prepare function??
 	// maybe for this the external mike ie cs42l83 input
 
-        snd_hda_codec_setup_stream(codec, hinfo->nid, stream_tag, 0, format);
+        snd_hda_codec_setup_stream(codec, adc, stream_tag, 0, format);
 
 	}
 	else
-		dev_info(hda_codec_dev(codec), "cs_8409_capture_pcm_prepare - UNIMPLEMENTED input nid 0x%x\n",hinfo->nid);
+		dev_info(hda_codec_dev(codec), "cs_8409_capture_pcm_prepare - UNIMPLEMENTED input nid 0x%x\n",adc);
 
 	// we cant call directly as call_pcm_capture_hook is local to hda_generic.c
         //call_pcm_capture_hook(hinfo, codec, substream,
@@ -880,6 +909,8 @@ static int cs_8409_capture_pcm_prepare(struct hda_pcm_stream *hinfo,
 	// note this hook if defined also needs to switch between the 2 versions of input!!
         if (spec->gen.pcm_capture_hook)
                 spec->gen.pcm_capture_hook(hinfo, codec, substream, HDA_GEN_PCM_ACT_PREPARE);
+
+        mutex_unlock(&spec->i2ccodeblock_lock);
 
         mycodec_info(codec, "cs_8409_capture_pcm_prepare end\n");
 
@@ -971,7 +1002,7 @@ void cs_8409_dump_callback(struct hda_codec *codec)
 
         for (i = 0; i < codec->jacktbl.used; i++, jack++) {
                 for (cb = jack->callback; cb; cb = cb->next) {
-		        printk("snd_hda_intel: cs_8409_dump_callback jack num %d nid 0x%02x tag 0x%08x func %pF\n",i,jack->nid,jack->tag,cb->func);
+		        printk("snd_hda_intel: cs_8409_dump_callback jack num %d nid 0x%02x tag 0x%08x func %pS\n",i,jack->nid,jack->tag,cb->func);
                 }
         }
 
@@ -1638,6 +1669,49 @@ static int cs_8409_wait_for_resume(struct hda_codec *codec, int msleeptim, int t
         return 0;
 }
 
+static int cs_8409_boot_setup(struct hda_codec *codec);
+
+// the boot setup (cs_8409_boot_setup) runs once at probe
+// when the codec loses power (S3, or the power off of a hibernation) the codec and the
+// amps come back reset, and resume only replays cached HDA verbs - the speakers stay silent
+// the GPIO mask and direction show it: the boot setup leaves them at board specific values
+// that nothing changes afterwards, so they are saved at the end of it and resume runs the
+// boot setup again when the codec no longer reads the same
+// after S3 everything reads 0; after a hibernate restore a MacBookPro14,3 read mask and
+// direction 0x20 instead of 0x27/0x22 (GPIO 5, the amps reset, driven low by the firmware)
+// and a MacBookPro14,2 read mask 0
+// a runtime resume (power_save) keeps the GPIOs, so nothing is run again then
+// GPIO data is not compared - inputs such as the CS42L83 interrupt line change it
+static void cs_8409_apple_save_gpio_state(struct hda_codec *codec)
+{
+        struct cs8409_apple_spec *spec = codec->spec;
+
+        spec->boot_gpio_mask = snd_hda_codec_read(codec, codec->core.afg, 0, AC_VERB_GET_GPIO_MASK, 0);
+        spec->boot_gpio_dir = snd_hda_codec_read(codec, codec->core.afg, 0, AC_VERB_GET_GPIO_DIRECTION, 0);
+        codec_info(codec, "cs_8409_apple_save_gpio_state GPIO mask 0x%02x direction 0x%02x after the boot setup\n",
+                   spec->boot_gpio_mask, spec->boot_gpio_dir);
+}
+
+static int cs_8409_apple_lost_state(struct hda_codec *codec)
+{
+        struct cs8409_apple_spec *spec = codec->spec;
+        unsigned int gpio_mask, gpio_dir;
+
+        // nothing saved - the boot setup has not finished or set no GPIOs
+        if (!spec->boot_gpio_mask)
+                return 0;
+        gpio_mask = snd_hda_codec_read(codec, codec->core.afg, 0, AC_VERB_GET_GPIO_MASK, 0);
+        gpio_dir = snd_hda_codec_read(codec, codec->core.afg, 0, AC_VERB_GET_GPIO_DIRECTION, 0);
+        // a codec that does not answer reads all ones - nothing to set up then
+        if (gpio_mask == 0xffffffff)
+                return 0;
+        if (gpio_mask == spec->boot_gpio_mask && gpio_dir == spec->boot_gpio_dir)
+                return 0;
+        codec_info(codec, "cs_8409_apple_lost_state codec lost its setup (GPIO mask 0x%02x direction 0x%02x, after the boot setup 0x%02x 0x%02x), running the boot setup again\n",
+                   gpio_mask, gpio_dir, spec->boot_gpio_mask, spec->boot_gpio_dir);
+        return 1;
+}
+
 static int cs_8409_apple_resume(struct hda_codec *codec)
 {
         myprintk("snd_hda_intel: cs_8409_apple_resume\n");
@@ -1652,6 +1726,21 @@ static int cs_8409_apple_resume(struct hda_codec *codec)
         else
                 { myprintk("snd_hda_intel: cs_8409_apple_resume pm event %d UNKNOWN!!\n", codec->core.dev.power.power_state.event); }
 	myprintk("snd_hda_intel: cs_8409_apple_resume codec_suspended %d\n", spec->codec_suspended);
+        if (cs_8409_apple_lost_state(codec))
+        {
+                if (cs_8409_boot_setup(codec) < 0)
+                        codec_err(codec, "cs_8409_apple_resume boot setup failed\n");
+                // a stream kept open over the suspend is only prepared again, not reopened,
+                // so its init count (reset at open) would skip the play/capture setup on the
+                // codec the boot setup just reset - a held capture then delivers no samples
+                spec->play_init = 0;
+                spec->play_init_count = 0;
+                spec->capture_init = 0;
+                spec->capture_init_count = 0;
+                spec->headset_play_format_setup_needed = 1;
+                spec->headset_capture_format_setup_needed = 1;
+                cs_8409_apple_save_gpio_state(codec);
+        }
         // code copied from default resume patch ops
 	if (codec->patch_ops.init)
 	        codec->patch_ops.init(codec);
@@ -1914,6 +2003,11 @@ void cs_8409_cs42l83_mark_jack(struct hda_codec *codec)
                 //cs_8409_apple_call_jack_callback(codec, res, event);
                 //snd_hda_jack_report_sync(codec);
         }
+
+        // the headset mike pin shares the jack, without this its Mic Jack control never updates
+        event = snd_hda_jack_tbl_get_mst(codec, CS8409_CS42L83_HP_MIC_PIN_NID, 0);
+        if (event)
+                event->jack_dirty = 1;
 
         // note that the Dell fixups do calls to snd_hda_jack_unsol_event for each jack nid
         // so we have multiple calls to snd_hda_jack_report_sync
@@ -2621,6 +2715,8 @@ static int cs_8409_apple_check_dyn_adc_switch(struct hda_codec *codec)
 						memset(path, 0, sizeof(*path));
 					spec->input_paths[i][nums] = spec->input_paths[i][n];
 					spec->input_paths[i][n] = 0;
+					// dyn_adc_idx still holds n from the generic parser
+					spec->dyn_adc_idx[i] = nums;
 					nums++;
 					// only store first non-zero path per adc
 					break;
@@ -2788,7 +2884,7 @@ static void cs_8409_cs42l83_callback(struct hda_codec *codec, struct hda_jack_ca
 {
         struct cs8409_apple_spec *spec = codec->spec;
 
-        mycodec_info(codec, "cs_8409_cs42l83_callback %pF\n", cs_8409_cs42l83_callback);
+        mycodec_info(codec, "cs_8409_cs42l83_callback %pS\n", cs_8409_cs42l83_callback);
 
 	// for kernel version 4 we stored the unsol res data in private_data
 	// - now its a separate entity
@@ -2922,6 +3018,8 @@ static void cs_8409_capture_pcm_hook(struct hda_pcm_stream *hinfo,
                                      struct hda_codec *codec,
                                      struct snd_pcm_substream *substream,
                                      int action);
+static void cs_8409_cap_sync(struct hda_codec *codec, struct snd_kcontrol *kcontrol,
+                             struct snd_ctl_elem_value *ucontrol);
 
 // new attempt if we decide to use the existing fixup mechanism to handle setup
 
@@ -3093,9 +3191,9 @@ static int cs8409_cs42l83_exec_verb(struct hdac_device *dev, unsigned int cmd, u
                         //dump_stack();
 			//myprintk("snd_hda_intel: cs 8409 exec verb pin sense 0x%04x %d\n", nid, cs42l83->mic_jack_in);
                         //*res = (cs42l83->mic_jack_in) ? AC_PINSENSE_PRESENCE : 0;
-                        // initially use my jack_present flag integer
-			myprintk("snd_hda_intel: cs 8409 exec verb pin sense 0x%04x %d\n", nid, spec->jack_present);
-                        *res = (spec->jack_present) ? AC_PINSENSE_PRESENCE : 0;
+                        // present only when headset type detect found a mike
+			myprintk("snd_hda_intel: cs 8409 exec verb pin sense 0x%04x %d %d\n", nid, spec->jack_present, spec->have_mike);
+                        *res = (spec->jack_present && spec->have_mike) ? AC_PINSENSE_PRESENCE : 0;
                         return 0;
                 }
         } else if (nid == spec->linein_nid) {
@@ -3631,6 +3729,7 @@ static int patch_cs8409_apple(struct hda_codec *codec)
 	spec->gen.pcm_playback_hook = cs_8409_playback_pcm_hook;
 
 	spec->gen.pcm_capture_hook = cs_8409_capture_pcm_hook;
+	spec->gen.cap_sync_hook = cs_8409_cap_sync;
 
 	spec->gen.automute_hook = cs_8409_automute;
 
@@ -3673,6 +3772,8 @@ static int patch_cs8409_apple(struct hda_codec *codec)
        err = cs_8409_boot_setup(codec);
        if (err < 0)
                goto error;
+
+       cs_8409_apple_save_gpio_state(codec);
 
        // update the headset phase
        spec->headset_phase = 2;
