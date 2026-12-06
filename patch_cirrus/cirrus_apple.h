@@ -1020,7 +1020,7 @@ void cs_8409_dump_callback(struct hda_codec *codec)
 
         for (i = 0; i < codec->jacktbl.used; i++, jack++) {
                 for (cb = jack->callback; cb; cb = cb->next) {
-		        printk("snd_hda_intel: cs_8409_dump_callback jack num %d nid 0x%02x tag 0x%08x func %pF\n",i,jack->nid,jack->tag,cb->func);
+		        printk("snd_hda_intel: cs_8409_dump_callback jack num %d nid 0x%02x tag 0x%08x func %pS\n",i,jack->nid,jack->tag,cb->func);
                 }
         }
 
@@ -2907,7 +2907,7 @@ static void cs_8409_cs42l83_callback(struct hda_codec *codec, struct hda_jack_ca
 {
         struct cs8409_apple_spec *spec = codec->spec;
 
-        mycodec_info(codec, "cs_8409_cs42l83_callback %pF\n", cs_8409_cs42l83_callback);
+        mycodec_info(codec, "cs_8409_cs42l83_callback %pS\n", cs_8409_cs42l83_callback);
 
 	// for kernel version 4 we stored the unsol res data in private_data
 	// - now its a separate entity
