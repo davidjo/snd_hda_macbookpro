@@ -847,6 +847,10 @@ static int cs_8409_capture_pcm_prepare(struct hda_pcm_stream *hinfo,
 
         mycodec_info(codec, "cs_8409_capture_pcm_prepare\n");
 
+        // the whole prepare under the lock, as the playback prepare: a jack event
+        // must not change the input between the setup and the stream
+        mutex_lock(&spec->i2ccodeblock_lock);
+
         mycodec_info(codec, "cs_8409_capture_pcm_prepare: NID=0x%x, adc=0x%x, stream=0x%x, format=0x%x\n",
                   hinfo->nid, adc, stream_tag, format);
 
@@ -905,6 +909,8 @@ static int cs_8409_capture_pcm_prepare(struct hda_pcm_stream *hinfo,
 	// note this hook if defined also needs to switch between the 2 versions of input!!
         if (spec->gen.pcm_capture_hook)
                 spec->gen.pcm_capture_hook(hinfo, codec, substream, HDA_GEN_PCM_ACT_PREPARE);
+
+        mutex_unlock(&spec->i2ccodeblock_lock);
 
         mycodec_info(codec, "cs_8409_capture_pcm_prepare end\n");
 
