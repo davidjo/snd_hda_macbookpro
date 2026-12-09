@@ -14,6 +14,10 @@ endif
 
 KERNELBUILD := $(KERNELDIR)/build
 
+ifneq ($(shell grep -q jacktbl_last $(KERNELBUILD)/include/sound/hda_codec.h 2>/dev/null && echo yes),)
+KBUILD_EXTRA_CFLAGS := $(patsubst "%",%" -DHAVE_JACKTBL_LINKED_LIST",$(KBUILD_EXTRA_CFLAGS))
+endif
+
 all:
 	make -C $(KERNELBUILD) CFLAGS_MODULE=$(KBUILD_EXTRA_CFLAGS) M=$(shell pwd)/build/hda modules
 
