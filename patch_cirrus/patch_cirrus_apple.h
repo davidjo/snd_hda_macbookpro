@@ -891,7 +891,7 @@ static int cs_8409_capture_pcm_prepare(struct hda_pcm_stream *hinfo,
 static struct hda_jack_tbl *
 cs8409_any_jack_tbl_get_from_nid(struct hda_codec *codec, hda_nid_t nid)
 {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+#ifdef HAVE_JACKTBL_LINKED_LIST
         struct hda_jack_tbl *jack;
 
         if (!nid)
@@ -928,7 +928,7 @@ cs_8409_hda_jack_tbl_new(struct hda_codec *codec, hda_nid_t nid, int dev_id)
 
         if (jack)
                 return jack;
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+#ifdef HAVE_JACKTBL_LINKED_LIST
         jack = kzalloc(sizeof(*jack), GFP_KERNEL);
         if (!jack)
                 return NULL;
@@ -997,7 +997,7 @@ cs_8409_find_callback_from_list(struct hda_jack_tbl *jack,
 // quick debug callback list function
 void cs_8409_dump_callback(struct hda_codec *codec)
 {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+#ifdef HAVE_JACKTBL_LINKED_LIST
         struct hda_jack_tbl *jack;
         int i = 0;
         struct hda_jack_callback *cb;
@@ -3611,7 +3611,7 @@ static int patch_cs8409_apple(struct hda_codec *codec)
 
         // the jack detect enable callback can be either in PRE_PROBE or PROBE phase
 
-        #if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+        #ifdef HAVE_JACKTBL_LINKED_LIST
         myprintk("snd_hda_intel: cs 8409 jack used %d\n",codec->jacktbl_used);
 #else
         myprintk("snd_hda_intel: cs 8409 jack used %d\n",codec->jacktbl.used);
@@ -3707,7 +3707,7 @@ static int patch_cs8409_apple(struct hda_codec *codec)
 	snd_hda_codec_set_name(codec, "CS8409/CS42L83");
 
 
-	#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 3, 0)
+	#ifdef HAVE_JACKTBL_LINKED_LIST
         myprintk("snd_hda_intel: cs 8409 jack used post %d\n",codec->jacktbl_used);
 #else
         myprintk("snd_hda_intel: cs 8409 jack used post %d\n",codec->jacktbl.used);
