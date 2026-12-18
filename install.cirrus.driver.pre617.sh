@@ -216,7 +216,7 @@ else
    		kernel_version=$major_version.$minor_version
    		wget -c https://cdn.kernel.org/pub/linux/kernel/v$major_version.x/linux-$kernel_version.tar.xz -P $build_dir
 
-		[[ $? -ne 0 ]] && echo "kernel could not be downloaded...exiting" && exit
+		[[ $? -ne 0 ]] && echo "kernel could not be downloaded...exiting" && exit 1
 	fi
 
 	set -e
