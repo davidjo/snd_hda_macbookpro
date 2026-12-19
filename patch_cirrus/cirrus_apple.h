@@ -2094,6 +2094,15 @@ void cs_8409_apple_remove(struct hda_codec *codec)
 // note this must come after any function definitions used
 
 static const struct hda_codec_ops cs_8409_apple_ops = {
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 17, 0)
+	// cs8409_apple() installs these ops on the shared cs8409_driver, so they
+	// must keep the driver's own probe: without it a later probe of the codec
+	// (PCI unbind/bind of the controller, hda reconfig) hits
+	// WARN_ON(!driver->ops->probe) in hda_codec_driver_probe() and fails with
+	// -EINVAL, leaving the codec on the generic parser.
+	// cs8409_probe() takes the Apple path again and reinstalls these ops.
+	.probe = cs8409_probe,
+#endif
 	.build_controls = cs_8409_apple_build_controls,
 	.build_pcms = cs_8409_apple_build_pcms,
 	.init = cs_8409_apple_init,
