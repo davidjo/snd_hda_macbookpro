@@ -1372,12 +1372,32 @@ static void cs_8409_setup_amp_ssm3(struct hda_codec *codec, int amp_address, int
         cs_8409_vendor_i2cWrite(codec, amp_address, 0x0001, 0x0011, 1); // snd_hda
         cs_8409_vendor_i2cWrite(codec, amp_address, 0x0003, amp_volume, 1); // snd_hda
         cs_8409_vendor_i2cWrite(codec, amp_address, 0x0004, 0x0051, 1); // snd_hda
+        // anti-pop: power up with DAC muted (0x40 = SSM3515_DAC_MUTE), unmuted by cs_8409_mute_amps_ssm3
+        // once the converters are streaming (same as the mainline ASoC ssm3515 driver)
         cs_8409_vendor_i2cRead(codec, amp_address, 0x0002, 1); // snd_hda
-        cs_8409_vendor_i2cWrite(codec, amp_address, 0x0002, 0x0032, 1); // snd_hda
+        cs_8409_vendor_i2cWrite(codec, amp_address, 0x0002, 0x0072, 1); // snd_hda
         cs_8409_vendor_i2cRead(codec, amp_address, 0x0002, 1); // snd_hda
-        cs_8409_vendor_i2cWrite(codec, amp_address, 0x0002, 0x0032, 1); // snd_hda
+        cs_8409_vendor_i2cWrite(codec, amp_address, 0x0002, 0x0072, 1); // snd_hda
         cs_8409_vendor_i2cWrite(codec, amp_address, 0x0000, 0x0000, 1); // snd_hda
 
+}
+
+// anti-pop: mute/unmute the SSM3515 DACs (reg 0x02: 0x32 normal, 0x72 = + DAC_MUTE)
+// no-op for the MAX/TAS amp machines
+static void cs_8409_mute_amps_ssm3(struct hda_codec *codec, int mute)
+{
+        static const int amps[] = { 0x28, 0x2a, 0x2c, 0x2e };
+        int i;
+
+        if (codec->core.subsystem_id != 0x106b3300 && codec->core.subsystem_id != 0x106b3600)
+                return;
+
+        for (i = 0; i < ARRAY_SIZE(amps); i++)
+                cs_8409_vendor_i2cWrite(codec, amps[i], 0x0002, mute ? 0x0072 : 0x0032, 1);
+
+        // let the DAC soft-mute ramp finish before touching the clocks/power
+        if (mute)
+                msleep(20);
 }
 
 static void cs_8409_setup_amp_tas576(struct hda_codec *codec, int amp_address, int amp_volume, int channel, int amp_enable)
@@ -3187,6 +3207,8 @@ static void cs_8409_play_real(struct hda_codec *codec)
 
         play_sync_converters_on(codec);
 
+        cs_8409_mute_amps_ssm3(codec, 0);
+
 
         // this is now going to run under mutex lock set in cs_8409_pcm_playback_pre_prepare_hook so nothing needed here
 
@@ -3208,6 +3230,8 @@ static void cs_8409_amps_disable_streaming(struct hda_codec *codec)
 {
         //int retval;
         mycodec_info(codec, "cs_8409_amps_disable_streaming start\n");
+
+        cs_8409_mute_amps_ssm3(codec, 1);
 
         playstop_sync_converters_off(codec);
 
@@ -5622,6 +5646,7 @@ static void cs_8409_unplug_handle_disconnect(struct hda_codec *codec)
                         //unplug23_sync_converters_on(struct hda_codec *codec)
 
                         play_sync_converters_on(codec);
+                        cs_8409_mute_amps_ssm3(codec, 0);
 
 
                         // so here linux user side reports still headphone output (because originally had not yet done
