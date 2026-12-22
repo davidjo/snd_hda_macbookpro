@@ -17,3 +17,64 @@ NOTA BENE - do NOT use -D hw:0,0 with StereoTest32.wav
 
 waveform provided by milan475
 
+
+Internal microphone with output-only earphones
+----------------------------------------------
+
+Use the Analog Stereo Duplex profile. Select the internal mic in Sound
+settings and watch the input meter while speaking. Leave input selection
+unchanged during the test.
+
+1. Start a recording with the jack empty. Insert earphones without a mic,
+   then unplug them while still recording. Check for speech in all three
+   parts of the recording.
+2. With the earphones already connected, start a fresh recording. Check
+   that the internal mic still works and that playback uses the earphones.
+   Stop playback while recording and check that speech continues.
+3. Repeat after unplugging. If available, connect a headset with a mic
+   and check that it is still detected. Replace it with output-only
+   earphones and verify that the external mic is no longer reported.
+
+On a PipeWire desktop, compare the active input before and after each
+change with 'wpctl inspect @DEFAULT_AUDIO_SOURCE@'. For the codec's
+detection result, check the kernel log with
+journalctl -k -b --no-pager -g 'cs_8409_headset_type_detect_event'
+
+
+Analog headset capture on the CS8409
+------------------------------------
+
+Use Analog Stereo Duplex and disconnect USB audio during this test.
+Confirm that the installed module and running module have matching versions.
+
+    modinfo -F srcversion snd_hda_codec_cs8409
+    cat /sys/module/snd_hda_codec_cs8409/srcversion
+
+Compare the desktop port, ALSA selection and converter while recording.
+The following commands assume PCH is card 0 and the codec is at address 0.
+
+    pactl list sources | grep -E 'Name:|analog-input-|Active Port:'
+    amixer -c PCH cget 'iface=CARD,name=Headset Mic Jack'
+    amixer -c PCH cget 'name=Capture Source'
+    grep -A10 -E '^Node 0x(1a|22|23) ' /proc/asound/card0/codec#0 | grep -E 'Node|Converter'
+
+1. Start a voice recording with the headset already inserted. Choose
+   Headset Microphone. Check that Headset Mic Jack is on and Capture
+   Source reads Headset Mic. Look for a nonzero stream on 0x1a.
+   Speak near the headset, then move it away from the laptop to check
+   which mic is picking up the sound.
+2. While recording, select Internal Microphone, then switch back.
+   The internal ADC is 0x22 on MacBookPro14,2 or 0x23 on some models.
+   Headphone output should continue. Start, stop and restart playback
+   and check that the headset mic continues to record.
+3. Unplug during recording. Confirm the internal mic takes over. Insert
+   the headset again and check for a working headset input. Repeat with
+   output-only earphones and verify that Headset Mic Jack stays off.
+4. If the desktop hides a port, test the ALSA control directly and check
+   the readback after each change. PipeWire can reapply its preferred port.
+
+    amixer -c PCH cset 'name=Capture Source' 'Internal Mic'
+    amixer -c PCH cset 'name=Capture Source' 'Headset Mic'
+
+A nonzero stream shows the converter assignment. Verify the sound itself
+by listening to the recording.

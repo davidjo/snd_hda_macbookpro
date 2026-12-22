@@ -727,15 +727,6 @@ static void cs_8409_pcm_playback_pre_prepare_hook(struct hda_pcm_stream *hinfo, 
                                unsigned int stream_tag, unsigned int format, struct snd_pcm_substream *substream,
                                int action);
 
-// overview of actual coding currently
-// we override the prepare function for both playback and capture
-// for playback we do NOT call snd_hda_multi_out_analog_prepare (yet it works!!)
-// for capture we do add the snd_hda_codec_setup_stream call
-// we do NOT override the cleanup functions - this means playback_pcm_cleanup and capture_pcm_cleanup
-// are called (which does call snd_hda_codec_cleanup_stream in both cases)
-// - but we do add code for cleanup in the hook functions cs_8409_prepare_pcm_hook and cs_8409_capture_pcm_hook
-// - set into pcm_playback_hook and pcm_capture_hook
-
 // this is a copy from playback_pcm_prepare in hda_generic.c
 // initially I needed to do the Apple setup BEFORE the snd_hda_multi_out_analog_prepare
 // in order to overwrite the Apple setup with the actual format/stream id
@@ -809,83 +800,12 @@ static int cs_8409_playback_pcm_prepare(struct hda_pcm_stream *hinfo,
 }
 
 
-static void cs_8409_pcm_capture_pre_prepare_hook(struct hda_pcm_stream *hinfo, struct hda_codec *codec, 
-                               unsigned int stream_tag, unsigned int format, struct snd_pcm_substream *substream,
-                               int action);
-
-
-// this is a copy from capture_pcm_prepare in hda_generic.c
-// NOTA BENE - if capture_pcm_prepare is changed in hda_generic.c then
-// those changes must be re-implemented here
+static void cs_8409_init_capture(struct hda_codec *codec);
 static int cs_8409_capture_pcm_prepare(struct hda_pcm_stream *hinfo,
-                               struct hda_codec *codec,
-                               unsigned int stream_tag,
-                               unsigned int format,
-                               struct snd_pcm_substream *substream)
-{
-        struct cs8409_apple_spec *spec = codec->spec;
-
-        mycodec_info(codec, "cs_8409_capture_pcm_prepare\n");
-
-        mycodec_info(codec, "cs_8409_capture_pcm_prepare: NID=0x%x, stream=0x%x, format=0x%x\n",
-                  hinfo->nid, stream_tag, format);
-
-
-        cs_8409_pcm_capture_pre_prepare_hook(hinfo, codec, stream_tag, format, substream,
-                              HDA_GEN_PCM_ACT_PREPARE);
-
-	// we have a problem - this has to handle 2 different types of stream - the internal mike
-	// and the external headset mike (cs42l83)
-
-
-	// NOTE - the following snd_hda_codec_stream no longer do anything
-	//        we have already set the stream data in the pre prepare hook
-	//        - so as the format here is same (or at least should be!!) as that setup there is no format difference to that
-	//        cached and snd_hda_coded_setup_stream does nothing
-
-	if (hinfo->nid == spec->intmike_adc_nid)
-	{
-
-	// so this is getting stranger and stranger
-	// the most valid recording is S24_3LE (0x4031) - except that the data we get out is S32_LE (low byte 0)
-	// - so it doesnt play right - and it messes with arecords vumeter
-	// (S32_LE is officially 0x4041 - but using that format doesnt seem to have valid data - audio very low)
-	//// so now try forcing the format here to 0x4031
-	//// well that fails miserably - the format mismatch stops data totally
-	// it now appears we get the same data with either 0x4031 or 0x4041 - both are low volume
-	// - however scaling (normalizing) in audacity we get the right sound with similar quality to OSX
-	// so now think the low volume is right - and OSX must be scaling/processing the data in CoreAudio
-	// (is the internal mike a fake 24 bits - ie its actually 16 bits but stuffed in the low end of the
-	//  24 bits - hence low volume - preliminary scaling attempts in audacity suggest this might be true!!)
-
-        snd_hda_codec_setup_stream(codec, hinfo->nid, stream_tag, 0, format);
-
-	}
-	else if (hinfo->nid == 0x1a)
-	{
-
-	// do we need a pre-prepare function??
-	// maybe for this the external mike ie cs42l83 input
-
-        snd_hda_codec_setup_stream(codec, hinfo->nid, stream_tag, 0, format);
-
-	}
-	else
-		dev_info(hda_codec_dev(codec), "cs_8409_capture_pcm_prepare - UNIMPLEMENTED input nid 0x%x\n",hinfo->nid);
-
-	// we cant call directly as call_pcm_capture_hook is local to hda_generic.c
-        //call_pcm_capture_hook(hinfo, codec, substream,
-        //                      HDA_GEN_PCM_ACT_PREPARE);
-	// but its a trivial function - at least for the moment!!
-	// note this hook if defined also needs to switch between the 2 versions of input!!
-        if (spec->gen.pcm_capture_hook)
-                spec->gen.pcm_capture_hook(hinfo, codec, substream, HDA_GEN_PCM_ACT_PREPARE);
-
-        mycodec_info(codec, "cs_8409_capture_pcm_prepare end\n");
-
-        return 0;
-}
-
+		struct hda_codec *codec, unsigned int stream_tag,
+		unsigned int format, struct snd_pcm_substream *substream);
+static int cs_8409_capture_pcm_cleanup(struct hda_pcm_stream *hinfo,
+		struct hda_codec *codec, struct snd_pcm_substream *substream);
 
 // another copied routine as this is local to hda_jack.c
 static struct hda_jack_tbl *
@@ -1115,66 +1035,6 @@ static void cs_8409_add_chmap_ctls(struct hda_codec *codec)
 static void cs_8409_set_extended_codec_verb(void);
 #endif
 
-// new version of init_input_src
-static void cs_8409_init_input_src(struct hda_codec *codec, int imux_idx)
-{
-	struct hda_gen_spec *spec = codec->spec;
-	struct hda_input_mux *imux = &spec->input_mux;
-	struct nid_path *path;
-	int i, c, nums;
-	//mycodec_dbg(codec, "cs_8409_init_input_src enter\n");
-	dev_info(hda_codec_dev(codec), "cs_8409_init_input_src enter\n");
-
-	nums = spec->num_adc_nids;
-
-	//mycodec_dbg(codec, "cs_8409_init_input_src num adc nids %d %d\n",nums,spec->dyn_adc_switch);
-	dev_info(hda_codec_dev(codec), "cs_8409_init_input_src num adc nids %d %d\n",nums,spec->dyn_adc_switch);
-
-	for (c = 0; c < nums; c++) {
-		//mycodec_dbg(codec, "cs_8409_init_input_src num_items %d\n",imux->num_items);
-		dev_info(hda_codec_dev(codec), "cs_8409_init_input_src num_items %d\n",imux->num_items);
-		for (i = 0; i < imux->num_items; i++) {
-			//path = get_input_path(codec, c, i);
-	                path = snd_hda_get_path_from_idx(codec, spec->input_paths[i][c]);
-			if (path) {
-				int in;
-				bool active = path->active;
-				//mycodec_dbg(codec, "cs_8409_init_input_src path active %d\n",active);
-				dev_info(hda_codec_dev(codec), "cs_8409_init_input_src path active %d\n",active);
-				for (in = path->depth - 1; in >= 0; in--) {
-					hda_nid_t tnid = path->path[in];
-					//mycodec_dbg(codec, "cs_8409_init_input_src path nid %d: 0x%02x\n",in,tnid);
-					dev_info(hda_codec_dev(codec), "cs_8409_init_input_src path nid %d: 0x%02x\n",in,tnid);
-				}
-                                // it appears that at this point cur_mux is not set so this test will never work
-                                //if (i == spec->gen.cur_mux[c]) {
-                                if (i == imux_idx) {
-                                        // check for bad cases
-                                        if (imux_idx == 0 && path->path[0] != 0x44) {
-		                                printk("snd_hda_intel: cs_8409_init_input_src id 0x%02x idx %d BAD INPUT MUX MATCH!!\n", path->path[0], imux_idx);
-                                        } else if (imux_idx == 1 && path->path[0] != 0x3c) {
-		                                printk("snd_hda_intel: cs_8409_init_input_src id 0x%02x idx %d BAD INPUT MUX MATCH!!\n", path->path[0], imux_idx);
-                                        }
-					//mycodec_dbg(codec, "cs_8409_init_input_src path nid 0x%02x activate\n",path->path[1]);
-					dev_info(hda_codec_dev(codec), "cs_8409_init_input_src path nid 0x%02x activate\n",path->path[1]);
-					snd_hda_activate_path(codec, path, true, false);
-				        //mycodec_dbg(codec, "cs_8409_init_input_src path active %d\n",path->active);
-				        dev_info(hda_codec_dev(codec), "cs_8409_init_input_src path active %d\n",path->active);
-				}
-			}
-			else {
-				//mycodec_dbg(codec, "cs_8409_init_input_src path NULL\n");
-				dev_info(hda_codec_dev(codec), "cs_8409_init_input_src path NULL\n");
-			}
-		}
-	}
-
-	//mycodec_dbg(codec, "init_input_src exit\n");
-	dev_info(hda_codec_dev(codec), "cs_8409_init_input_src exit\n");
-}
-
-
-
 static void cs_8409_dump_auto_config(struct hda_codec *codec, const char *label_string)
 {
 	struct cs8409_apple_spec *spec = codec->spec;
@@ -1378,26 +1238,7 @@ static int cs_8409_apple_boot_init(struct hda_codec *codec)
             }
         }
 
-        // so this is very strange
-        // we have no active input paths BUT the internal microphone works!!
-        // (we do have input paths)
-        // we have created a function switch_input_src based on init_input_src
-        // which swaps inputs using snd_hda_activate_path
-        // so maybe all I need to do here is set the default path active
-
-        // this assumes the first index of the input_mux list is the internal mike
-        // as far as I can see have_mike is only set if we have a headset plugged in which has a mike
-        // DANGEROUS - assume 0th index is the internal mike and 1st index is the headset mike!!
-        // so far it appears at this point we no longer have an active input path
-        // but the switch_input_src needs an active path to work
-        // - so need to set an active input path
-        //if (spec->have_mike) {
-        //        cs_8409_init_input_src(codec, 1);
-        //} else {
-        //        cs_8409_init_input_src(codec, 0);
-        //}
-        cs_8409_init_input_src(codec, 0);
-
+	cs_8409_init_capture(codec);
 
 	// dump the rates/format of the afg node
 	// so analog_playback_stream is still NULL here - maybe only defined when doing actual playback
@@ -1488,6 +1329,7 @@ static int cs_8409_apple_boot_init(struct hda_codec *codec)
 						mycodec_dbg(codec, "capture info stream forced nid 0x%02x rates 0x%08x formats 0x%016llx maxbps %d\n",hinfo->nid,hinfo->rates,hinfo->formats,hinfo->maxbps);
 						// update the capture function
 						hinfo->ops.prepare = cs_8409_capture_pcm_prepare;
+						hinfo->ops.cleanup = cs_8409_capture_pcm_cleanup;
 					}
 					else if (hinfo->nid == 0x1a)
 					{
@@ -1504,6 +1346,7 @@ static int cs_8409_apple_boot_init(struct hda_codec *codec)
 						mycodec_dbg(codec, "capture info stream forced nid 0x%02x rates 0x%08x formats 0x%016llx maxbps %d\n",hinfo->nid,hinfo->rates,hinfo->formats,hinfo->maxbps);
 						// update the capture function
 						hinfo->ops.prepare = cs_8409_capture_pcm_prepare;
+						hinfo->ops.cleanup = cs_8409_capture_pcm_cleanup;
 					}
 					// still not sure what we do about the linein nid
 					// is this bidirectional - because we have no lineout as far as I can see
@@ -1915,6 +1758,11 @@ void cs_8409_cs42l83_mark_jack(struct hda_codec *codec)
                 //snd_hda_jack_report_sync(codec);
         }
 
+        /* Refresh microphone presence independently of the headphone output. */
+        event = snd_hda_jack_tbl_get_mst(codec, CS8409_CS42L83_HP_MIC_PIN_NID, 0);
+        if (event)
+                event->jack_dirty = 1;
+
         // note that the Dell fixups do calls to snd_hda_jack_unsol_event for each jack nid
         // so we have multiple calls to snd_hda_jack_report_sync
         // so far looks as though this is OK as eventually snd_hda_jack_report_sync calls snd_kctl_jack_report
@@ -2110,6 +1958,13 @@ static int cs_8409_apple_parse_auto_config(struct hda_codec *codec)
 	if (err < 0)
 		return err;
 
+	/* Publish the combo jack as Headset Mic for ALSA card profiles.
+	 * A generic Mic Jack makes the internal port unavailable on insertion.
+	 */
+	for (i = 0; i < spec->gen.autocfg.num_inputs; i++)
+		if (spec->gen.autocfg.inputs[i].pin == CS8409_CS42L83_HP_MIC_PIN_NID)
+			spec->gen.autocfg.inputs[i].is_headset_mic = 1;
+
 	err = snd_hda_gen_parse_auto_config(codec, &spec->gen.autocfg);
 	if (err < 0)
 		return err;
@@ -2180,7 +2035,9 @@ static int cs_8409_apple_parse_auto_config(struct hda_codec *codec)
 	// check_dyn_adc_switch is called after create_input_ctls in snd_hda_gen_parse_auto_config (there are other calls in between)
 	cs_8409_apple_create_input_ctls(codec);
 
-	cs_8409_apple_check_dyn_adc_switch(codec);
+	err = cs_8409_apple_check_dyn_adc_switch(codec);
+	if (err < 0)
+		return err;
 
 	// it appears cur_mux is set in check_auto_mic_availability
 	// if this is set then init_input_src will set a path active
@@ -2489,154 +2346,6 @@ static int cs_8409_apple_create_input_ctls(struct hda_codec *codec)
 	return 0;
 }
 
-// the culprit function seems to be check_dyn_adc_switch in hda_generic.c
-// - it should reduce the adc_nids list down to the 2 connected input adcs - but it does not
-// - its current implementation appears to have a fundamental flaw
-// - it assumes adcs are in a non-null list that ends in null
-// but the 8409 has random non-null elements in an essentially null list
-
-// NOTE check_dyn_adc_switch only reduces the adc_nids list if dyn_adc_switch is NOT set
-//      - which would suggest it was not previously being set
-
-// my current analysis is as follows:
-//      switching is performed by calling snd_hda_gen_mic_autoswitch
-//      mux_select seems to be the general function to switch between different input muxes
-//      mux_select additionally calls dyn_adc_pcm_resetup if dyn_adc_switch is set
-//      switching seems to be simply be calling snd_hda_codec_setup_stream with a new nid in dyn_adc_pcm_resetup
-
-// main kernel source comment - which seems to indicate input paths have been labelled active at this point 
-// - although actually only tests if have non-null path
-/* filter out invalid adc_nids that don't give all active input pins;
- * if needed, check whether dynamic ADC-switching is available
- */
-
-static int cs_8409_apple_check_dyn_adc_switch(struct hda_codec *codec)
-{
-	struct hda_gen_spec *spec = codec->spec;
-	const struct auto_pin_cfg *cfg = &spec->autocfg;
-	hda_nid_t mixer = spec->mixer_nid;
-	struct hda_input_mux *imux = &spec->input_mux;
-	int num_adcs = 0;
-	int err;
-	unsigned int val;
-	int i, n, nums;
-	unsigned int ok_bits;
-
-	myprintk("snd_hda_intel: cs_8409_apple_check_dyn_adc_switch\n");
-
-        // debug print - Im not seeing 2 setups
-        for (n = 0; n < spec->num_adc_nids; n++) {
-                for (i = 0; i < imux->num_items; i++) {
-	                myprintk("snd_hda_intel: cs_8409_apple_check_dyn_adc_switch ok_bits n %d i %d nid 0x%02x path %d\n", n, i, spec->adc_nids[n], spec->input_paths[i][n]);
-                }
-        }
-
-        // code copied from check_dyn_adc_switch
-        nums = 0;
-        ok_bits = 0;
-        for (n = 0; n < spec->num_adc_nids; n++) {
-                for (i = 0; i < imux->num_items; i++) {
-	                myprintk("snd_hda_intel: cs_8409_apple_check_dyn_adc_switch ok_bits n %d i %d nid 0x%02x path %d\n", n, i, spec->adc_nids[n], spec->input_paths[i][n]);
-                        if (!spec->input_paths[i][n])
-                                break;
-                }
-                if (i >= imux->num_items) {
-                        ok_bits |= (1 << n);
-                        nums++;
-                }
-        }
-	myprintk("snd_hda_intel: cs_8409_apple_check_dyn_adc_switch ok_bits 0x%02x\n", ok_bits);
-
-
-        // original code
-
-        //nums = 0;
-        //ok_bits = 0;
-        //for (n = 0; n < spec->num_adc_nids; n++) {
-        //        for (i = 0; i < imux->num_items; i++) {
-        //                if (!spec->input_paths[i][n])
-        //                        break;     
-        //        }
-        //        if (i >= imux->num_items) {
-        //                ok_bits |= (1 << n);
-        //                nums++;
-        //        }
-        //}
-
-        //if (!ok_bits) {
-        //        /* check whether ADC-switch is possible */
-        //        for (i = 0; i < imux->num_items; i++) {
-        //                for (n = 0; n < spec->num_adc_nids; n++) {
-        //                        if (spec->input_paths[i][n]) {
-        //                                spec->dyn_adc_idx[i] = n;
-        //                                break;
-        //                        }
-        //                }
-        //        }
-
-        //        codec_dbg(codec, "enabling ADC switching\n");
-        //        spec->dyn_adc_switch = 1;
-        //} else if (nums != spec->num_adc_nids) {
-        //        /* shrink the invalid adcs and input paths */
-        //   - here is where the original reduction code was
-        //   - this was re-implemented below
-        //     as the original code does not handle the 8409 nid list
-        //     of random non-null elements in essentially null list
-        //}
-
-        // NOTA BENE - if ok_bits is 0 then dyn_adc_switch is set
-        //             and in this case the input nids are NOT reduced
-        //             this is significant because the index stored in dyn_adc_idx
-        //             is the original non-reduced index
-        //             so if we use the reduction code below with dyn_adc_switch set
-        //             this will make the indexes stored in dyn_adc_idx wrong
-
-        // assuming we have reset dyn_adc_switch previously!!
-        //spec->dyn_adc_switch = 0;
-
-
-	// determine for which input items we have a non-zero adc
-	nums = 0;
-	for (i = 0; i < imux->num_items; i++) {
-		for (n = 0; n < spec->num_adc_nids; n++) {
-			if (spec->input_paths[i][n]) nums++;
-		}
-	}
-
-	// this code essentially taken from check_dyn_adc_switch
-	// reduce the adc_nids list to connected items
-	if (nums != spec->num_adc_nids) {
-		/* shrink the invalid adcs and input paths */
-		printk("snd_hda_intel: hda_generic_check_dyn_adc_switch shrinking\n");
-		nums = 0;
-		for (i = 0; i < imux->num_items; i++) {
-			for (n = 0; n < spec->num_adc_nids; n++) {
-				if (spec->input_paths[i][n]) {
-					struct nid_path *path = NULL;
-					spec->adc_nids[nums] = spec->adc_nids[n];
-					//invalidate_nid_path(codec, spec->input_paths[i][nums]);
-					// this is explicit coding of simple function invalidate_nid_path from hda_generic.c
-					path = snd_hda_get_path_from_idx(codec, spec->input_paths[i][nums]);
-					if (path)
-						memset(path, 0, sizeof(*path));
-					spec->input_paths[i][nums] = spec->input_paths[i][n];
-					spec->input_paths[i][n] = 0;
-					nums++;
-					// only store first non-zero path per adc
-					break;
-				}
-			}
-		}
-		spec->num_adc_nids = nums;
-	}
-
-	for (n=0; n < spec->num_adc_nids; n++) {
-		myprintk("snd_hda_intel: cs_8409_apple_check_dyn_adc_switch adc nid 0x%02x\n", spec->adc_nids[n]);
-	}
-
-	return 0;
-}
-
 static int cs_8409_apple_check_auto_mic_availability(struct hda_codec *codec)
 {
 	struct hda_gen_spec *spec = codec->spec;
@@ -2918,11 +2627,6 @@ static void cs_8409_playback_pcm_hook(struct hda_pcm_stream *hinfo,
                                       struct snd_pcm_substream *substream,
                                       int action);
 
-static void cs_8409_capture_pcm_hook(struct hda_pcm_stream *hinfo,
-                                     struct hda_codec *codec,
-                                     struct snd_pcm_substream *substream,
-                                     int action);
-
 // new attempt if we decide to use the existing fixup mechanism to handle setup
 
 #ifdef APPLE_FIXUPS
@@ -3090,12 +2794,8 @@ static int cs8409_cs42l83_exec_verb(struct hdac_device *dev, unsigned int cmd, u
         } else if (nid == CS8409_CS42L83_HP_MIC_PIN_NID) {
 		//myprintk("snd_hda_intel: cs 8409 exec verb 0x%04x 0x%x\n", nid, verb);
                 if (verb == AC_VERB_GET_PIN_SENSE) {
-                        //dump_stack();
-			//myprintk("snd_hda_intel: cs 8409 exec verb pin sense 0x%04x %d\n", nid, cs42l83->mic_jack_in);
-                        //*res = (cs42l83->mic_jack_in) ? AC_PINSENSE_PRESENCE : 0;
-                        // initially use my jack_present flag integer
-			myprintk("snd_hda_intel: cs 8409 exec verb pin sense 0x%04x %d\n", nid, spec->jack_present);
-                        *res = (spec->jack_present) ? AC_PINSENSE_PRESENCE : 0;
+                        *res = (spec->jack_present && spec->have_mike) ?
+                                AC_PINSENSE_PRESENCE : 0;
                         return 0;
                 }
         } else if (nid == spec->linein_nid) {
@@ -3426,7 +3126,6 @@ static int patch_cs8409_apple(struct hda_codec *codec)
 
         //spec->gen.pcm_playback_hook = cs_8409_playback_pcm_hook;
 
-        //spec->gen.pcm_capture_hook = cs_8409_capture_pcm_hook;
 
         //spec->gen.automute_hook = cs_8409_automute;
 
@@ -3630,7 +3329,6 @@ static int patch_cs8409_apple(struct hda_codec *codec)
 
 	spec->gen.pcm_playback_hook = cs_8409_playback_pcm_hook;
 
-	spec->gen.pcm_capture_hook = cs_8409_capture_pcm_hook;
 
 	spec->gen.automute_hook = cs_8409_automute;
 
