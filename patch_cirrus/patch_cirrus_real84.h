@@ -3280,9 +3280,6 @@ static void cs_8409_capture_real(struct hda_codec *codec)
         // which suggests need to block responses here
         //spec->block_unsol = 1;
 
-        // this is now going to run under mutex lock set in cs_8409_pcm_capture_pre_prepare_hook so nothing needed here
-
-
         //cs_8409_capture_data(codec);
 
         mycodec_info(codec, "command cs_8409_capture_real start");
@@ -3317,8 +3314,6 @@ static void cs_8409_capture_real(struct hda_codec *codec)
         //cs_8409_intmike_volume_setup - (no change)
         //cs_8409_linein_volume_setup - (no change)
 
-
-        // this is now going to run under mutex lock set in cs_8409_pcm_capture_pre_prepare_hook so nothing needed here
 
         // dont think we need this - the unsol responses should be run by the workqueue
 
@@ -3381,9 +3376,6 @@ static void cs_8409_capturestop_real(struct hda_codec *codec)
         // which suggests need to block responses here
         //spec->block_unsol = 1;
 
-        // this is now going to run under mutex lock set in cs_8409_pcm_capture_pre_prepare_hook so nothing needed here
-
-
         mycodec_info(codec, "command cs_8409_capturestop_real start");
 
         //cs_8409_capturestop_data(codec);
@@ -3436,8 +3428,6 @@ static void cs_8409_capturestop_real(struct hda_codec *codec)
         //cs_8409_disable_amps12
         //cs_8409_disable_amps34
 
-
-        // this is now going to run under mutex lock set in cs_8409_pcm_capture_pre_prepare_hook so nothing needed here
 
         // dont think we need this - the unsol responses should be run by the workqueue
 
@@ -6051,20 +6041,6 @@ static void cs_8409_enable_headset_mike_streaming(struct hda_codec *codec)
         //cs42l83_headset_mike_pin_enable(codec);
         //cs42l83_headset_mike_format_setup_enable(codec, 0, 1);
 
-
-        // this is all done in the capture hook after this call
-        //read_gpio_status
-        //read_gpio_status
-        //cs42l83_read_status_and_clear_interrupt
-        //read_gpio_status
-        //cs42l83_disambiguate_ur_from_int
-        //read_gpio_status
-        //read_gpio_status
-        //read_gpio_status
-        //cs42l83_read_status_and_clear_interrupt
-        //read_gpio_status
-        //cs42l83_disambiguate_ur_from_int
-        //read_gpio_status
 
         mycodec_info(codec, "cs_8409_enable_headset_mike_streaming end\n");
 }

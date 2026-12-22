@@ -2068,8 +2068,7 @@ static int cs_8409_apple_parse_auto_config(struct hda_codec *codec)
 	if (err < 0)
 		return err;
 
-        // it appears cur_mux is set in check_auto_mic_availability
-        // if this is set then init_input_src will set a path active
+        /* cs_8409_init_capture() selects and activates the initial input path. */
         cs_8409_apple_check_auto_mic_availability(codec);
 #endif
 
