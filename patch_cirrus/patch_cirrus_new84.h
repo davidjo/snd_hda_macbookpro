@@ -966,65 +966,219 @@ static void cs_8409_store_stream_format(struct hda_codec *codec, hda_nid_t nid, 
 }
 
 
-//int snd_hda_get_path_idx(struct hda_codec *codec, struct nid_path *path);
-
-//static struct nid_path *get_input_path(struct hda_codec *codec, int adc_idx, int imux_idx)
-//	return snd_hda_get_path_from_idx(codec, spec->input_paths[imux_idx][adc_idx]);
-
-// modified from init_input_src to switch the inputs on headset plugin/unplug events
-static void switch_input_src(struct hda_codec *codec)
+/* The CS8409 has many unused converters. Keep the PCM default on the
+ * first input and rebuild the dynamic indices with the compacted paths.
+ * Read both sources before moving either, since their order can differ.
+ */
+static int cs_8409_apple_check_dyn_adc_switch(struct hda_codec *codec)
 {
-	struct hda_gen_spec *spec = codec->spec;
-	struct hda_input_mux *imux = &spec->input_mux;
-	struct nid_path *path;
-	int i, c, nums;
-	//mycodec_dbg(codec, "switch_input_src enter\n");
-	dev_info(hda_codec_dev(codec), "switch_input_src enter\n");
+	struct hda_gen_spec *gen = codec->spec;
+	hda_nid_t adc[2];
+	int path[2];
+	unsigned int i, c;
 
-	nums = spec->num_adc_nids;
-
-	//mycodec_dbg(codec, "switch_input_src num adc nids %d %d\n",nums,spec->dyn_adc_switch);
-	dev_info(hda_codec_dev(codec), "switch_input_src num adc nids %d %d\n",nums,spec->dyn_adc_switch);
-
-	for (c = 0; c < nums; c++) {
-		//mycodec_dbg(codec, "switch_input_src num_items %d\n",imux->num_items);
-		dev_info(hda_codec_dev(codec), "switch_input_src num_items %d\n",imux->num_items);
-		for (i = 0; i < imux->num_items; i++) {
-			//path = get_input_path(codec, c, i);
-	                path = snd_hda_get_path_from_idx(codec, spec->input_paths[i][c]);
-			if (path) {
-				int in;
-				bool active = path->active;
-				//mycodec_dbg(codec, "switch_input_src path active %d\n",active);
-				dev_info(hda_codec_dev(codec), "switch_input_src path active %d\n",active);
-				for (in = path->depth - 1; in >= 0; in--) {
-					hda_nid_t tnid = path->path[in];
-					//mycodec_dbg(codec, "switch_input_src path nid %d: 0x%02x\n",in,tnid);
-					dev_info(hda_codec_dev(codec), "switch_input_src path nid %d: 0x%02x\n",in,tnid);
-				}
-				if (path->active) {
-					//mycodec_dbg(codec, "switch_input_src path nid 0x%02x deactivate\n",path->path[1]);
-					dev_info(hda_codec_dev(codec), "switch_input_src path nid 0x%02x deactivate\n",path->path[1]);
-					snd_hda_activate_path(codec, path, false, false);
-				} else {
-					//mycodec_dbg(codec, "switch_input_src path nid 0x%02x   activate\n",path->path[1]);
-					dev_info(hda_codec_dev(codec), "switch_input_src path nid 0x%02x   activate\n",path->path[1]);
-					snd_hda_activate_path(codec, path, true, false);
-				}
-			}
-			else {
-				//mycodec_dbg(codec, "switch_input_src path NULL\n");
-				dev_info(hda_codec_dev(codec), "switch_input_src path NULL\n");
-			}
-		}
+	if (!gen->dyn_adc_switch || gen->input_mux.num_items != 2)
+		return 0;
+	for (i = 0; i < 2; i++) {
+		c = gen->dyn_adc_idx[i];
+		if (c >= gen->num_adc_nids || !gen->input_paths[i][c])
+			return -EINVAL;
+		adc[i] = gen->adc_nids[c];
+		path[i] = gen->input_paths[i][c];
 	}
-
-	//mycodec_dbg(codec, "switch_input_src exit\n");
-	dev_info(hda_codec_dev(codec), "switch_input_src exit\n");
+	for (i = 0; i < 2; i++) {
+		memset(gen->input_paths[i], 0, sizeof(gen->input_paths[i]));
+		gen->adc_nids[i] = adc[i];
+		gen->input_paths[i][i] = path[i];
+		gen->dyn_adc_idx[i] = i;
+	}
+	gen->num_adc_nids = 2;
+	return 0;
 }
 
+#define CS8409_HEADSET_ADC 0x1a
 
+/* The PCM's default nid stays fixed even when the selected ADC changes. */
+static int cs_8409_input_index(struct hda_codec *codec, bool headset)
+{
+	struct cs8409_apple_spec *spec = codec->spec;
+	struct hda_gen_spec *gen = &spec->gen;
+	hda_nid_t pin = headset ? CS8409_CS42L83_HP_MIC_PIN_NID : spec->intmike_nid;
+	unsigned int i;
 
+	for (i = 0; i < gen->input_mux.num_items; i++)
+		if (gen->imux_pins[i] == pin)
+			return i;
+	return -ENODEV;
+}
+
+/* Keep the mux, active path and stream together under i2ccodeblock_lock.
+ * Boot also uses these helpers before the PCM and mixer are exposed.
+ */
+static void cs_8409_stop_capture(struct hda_codec *codec)
+{
+	struct cs8409_apple_spec *spec = codec->spec;
+	struct hda_gen_spec *gen = &spec->gen;
+
+	if (!gen->cur_adc)
+		return;
+
+	if (gen->cur_adc == CS8409_HEADSET_ADC) {
+		cs_8409_headcapture_cleanup(codec);
+		spec->headset_capture_format_setup_needed = 1;
+		if (!spec->playing && !spec->headset_play_format_setup_needed) {
+			cs_8409_headplay_cleanup(codec);
+			spec->headset_play_format_setup_needed = 1;
+		}
+	} else {
+		cs_8409_capture_cleanup(codec);
+	}
+	/* The Apple shutdown sequence writes converter registers directly. */
+	__snd_hda_codec_cleanup_stream(codec, gen->cur_adc, 1);
+	gen->cur_adc = 0;
+}
+
+static void cs_8409_start_capture(struct hda_codec *codec)
+{
+	struct cs8409_apple_spec *spec = codec->spec;
+	struct hda_gen_spec *gen = &spec->gen;
+	bool headset = spec->jack_present && spec->have_mike &&
+		gen->cur_mux[0] == cs_8409_input_index(codec, true);
+	hda_nid_t adc = headset ? CS8409_HEADSET_ADC : spec->intmike_adc_nid;
+
+	if (gen->cur_adc && gen->cur_adc != adc)
+		cs_8409_stop_capture(codec);
+
+	cs_8409_store_stream_format(codec, adc, gen->cur_adc_stream_tag,
+				    gen->cur_adc_format);
+	if (!gen->cur_adc) {
+		if (headset) {
+			if (spec->headset_play_format_setup_needed) {
+				/* Clock the output without reusing a stale playback tag. */
+				if (!spec->playing)
+					cs_8409_store_stream_format(codec, 0x0a, 0,
+								    gen->cur_adc_format);
+				cs_8409_headplay_setup(codec);
+				spec->headset_play_format_setup_needed = 0;
+			}
+			cs_8409_headcapture_setup(codec);
+			spec->headset_capture_format_setup_needed = 0;
+		} else {
+			cs_8409_capture_setup(codec);
+		}
+	}
+	snd_hda_codec_setup_stream(codec, adc, gen->cur_adc_stream_tag, 0,
+				   gen->cur_adc_format);
+	gen->cur_adc = adc;
+}
+
+static int cs_8409_select_input(struct hda_codec *codec, int idx)
+{
+	struct cs8409_apple_spec *spec = codec->spec;
+	struct hda_gen_spec *gen = &spec->gen;
+	struct nid_path *path;
+	unsigned int i, c;
+	bool changed;
+
+	if (idx < 0 || idx >= gen->input_mux.num_items)
+		return -EINVAL;
+	if (idx == cs_8409_input_index(codec, true)) {
+		if (!spec->jack_present || !spec->have_mike)
+			return -ENODEV;
+	} else if (idx != cs_8409_input_index(codec, false)) {
+		return -EINVAL;
+	}
+
+	changed = gen->cur_mux[0] != idx;
+	if (changed)
+		cs_8409_stop_capture(codec);
+	for (i = 0; i < gen->input_mux.num_items; i++) {
+		for (c = 0; c < gen->num_adc_nids; c++) {
+			path = snd_hda_get_path_from_idx(codec, gen->input_paths[i][c]);
+			if (path && path->active && i != idx)
+				snd_hda_activate_path(codec, path, false, false);
+		}
+	}
+	gen->cur_mux[0] = idx;
+	for (c = 0; c < gen->num_adc_nids; c++) {
+		path = snd_hda_get_path_from_idx(codec, gen->input_paths[idx][c]);
+		if (path && !path->active)
+			snd_hda_activate_path(codec, path, true, false);
+	}
+	if (spec->capturing && !gen->cur_adc)
+		cs_8409_start_capture(codec);
+	return changed;
+}
+
+static void cs_8409_jack_input(struct hda_codec *codec, bool headset)
+{
+	struct snd_kcontrol *ctl;
+	int idx = cs_8409_input_index(codec, headset);
+
+	if (cs_8409_select_input(codec, idx) <= 0)
+		return;
+	ctl = snd_hda_find_mixer_ctl(codec, "Capture Source");
+	if (ctl)
+		snd_ctl_notify(codec->card, SNDRV_CTL_EVENT_MASK_VALUE, &ctl->id);
+}
+
+static int cs_8409_source_put(struct snd_kcontrol *ctl,
+			      struct snd_ctl_elem_value *value)
+{
+	struct hda_codec *codec = snd_kcontrol_chip(ctl);
+	struct cs8409_apple_spec *spec = codec->spec;
+	int err;
+
+	mutex_lock(&spec->i2ccodeblock_lock);
+	err = cs_8409_select_input(codec, value->value.enumerated.item[0]);
+	mutex_unlock(&spec->i2ccodeblock_lock);
+	return err;
+}
+
+static void cs_8409_init_capture(struct hda_codec *codec)
+{
+	struct cs8409_apple_spec *spec = codec->spec;
+	struct hda_gen_spec *gen = &spec->gen;
+	struct snd_kcontrol_new *ctl;
+	unsigned int i;
+
+	cs_8409_select_input(codec, cs_8409_input_index(codec,
+			     spec->jack_present && spec->have_mike));
+	if (gen->input_mux.num_items != 2 || cs_8409_input_index(codec, true) < 0 ||
+	    cs_8409_input_index(codec, false) < 0)
+		return;
+	snd_array_for_each(&gen->kctls, i, ctl) {
+		if (ctl->count == 1 && ctl->name && !strcmp(ctl->name, "Capture Source"))
+			ctl->put = cs_8409_source_put;
+	}
+}
+
+static int cs_8409_capture_pcm_prepare(struct hda_pcm_stream *hinfo,
+		struct hda_codec *codec, unsigned int stream_tag,
+		unsigned int format, struct snd_pcm_substream *substream)
+{
+	struct cs8409_apple_spec *spec = codec->spec;
+
+	mutex_lock(&spec->i2ccodeblock_lock);
+	spec->gen.cur_adc_stream_tag = stream_tag;
+	spec->gen.cur_adc_format = format;
+	cs_8409_start_capture(codec);
+	spec->capturing = 1;
+	mutex_unlock(&spec->i2ccodeblock_lock);
+	return 0;
+}
+
+static int cs_8409_capture_pcm_cleanup(struct hda_pcm_stream *hinfo,
+		struct hda_codec *codec, struct snd_pcm_substream *substream)
+{
+	struct cs8409_apple_spec *spec = codec->spec;
+
+	mutex_lock(&spec->i2ccodeblock_lock);
+	cs_8409_stop_capture(codec);
+	spec->capturing = 0;
+	mutex_unlock(&spec->i2ccodeblock_lock);
+	return 0;
+}
 
 //static int read_gpio_status_check(struct hda_codec *codec);
 
@@ -1658,12 +1812,10 @@ static void cs_8409_pcm_playback_pre_prepare_hook(struct hda_pcm_stream *hinfo, 
 						cs_8409_headplay_setup(codec);
 						spec->headset_play_format_setup_needed = 0;
 					}
-					// we only setup capturing if we are actually doing capturing
-					//if (spec->headset_capture_format_setup_needed)
-					//{
-					//	cs_8409_headcapture_setup(codec);
-					//	spec->headset_capture_format_setup_needed = 0;
-					//}
+					else {
+						/* Capture already enabled the shared output path. */
+						cs_8409_really_update_stream_format(codec, 0x0a, 1, 2, 0);
+					}
 				}
 				else
 				{
@@ -1833,13 +1985,18 @@ static void cs_8409_playback_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_c
 			//spec->block_unsol = 1;
 			// the big question is to lock here or to lock in the outer call
 			//mutex_lock(&spec->i2ccodeblock_lock);
-			// so dont think need to anything about capturing here
-			cs_8409_headplay_cleanup(codec);
-			//mutex_unlock(&spec->i2ccodeblock_lock);
-			spec->headset_play_format_setup_needed = 1;
+			/* Headset recording shares the output clock. */
+			if (spec->gen.cur_adc == CS8409_HEADSET_ADC) {
+				snd_hda_codec_setup_stream(codec, 0x0a, 0, 0,
+							   spec->gen.cur_adc_format);
+			} else {
+				cs_8409_headplay_cleanup(codec);
+				spec->headset_play_format_setup_needed = 1;
+			}
 		}
                 else
 		        cs_8409_play_cleanup(codec);
+		spec->playing = 0;
 		mutex_unlock(&spec->i2ccodeblock_lock);
 		myprintk("snd_hda_intel: command cs_8409_playback_pcm_hook done play down");
 		//spec->block_unsol = 0;
@@ -1849,8 +2006,7 @@ static void cs_8409_playback_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_c
 		//	cs_8409_perform_external_device_unsolicited_responses(codec);
 		//}
 		spec->play_init_count = 0;
-		// not sure of this position yet
-		spec->playing = 0;
+
         	power_chk = snd_hda_codec_read(codec, codec->core.afg, 0, AC_VERB_GET_POWER_STATE, 0);
 		myprintk("snd_hda_intel: command cs_8409_playback_pcm_hook power check 0x01 4 %d", power_chk);
 		myprintk("snd_hda_intel: command cs_8409_playback_pcm_hook HOOK CLEANUP end");
@@ -1858,239 +2014,6 @@ static void cs_8409_playback_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_c
 		myprintk("snd_hda_intel: command cs_8409_playback_pcm_hook close");
 		//dump_stack();
 		myprintk("snd_hda_intel: command cs_8409_playback_pcm_hook close end");
-	}
-
-}
-
-
-static void cs_8409_pcm_capture_pre_prepare_hook(struct hda_pcm_stream *hinfo, struct hda_codec *codec,
-                               unsigned int stream_tag, unsigned int format, struct snd_pcm_substream *substream,
-                               int action)
-{
-	struct cs8409_apple_spec *spec = codec->spec;
-
-	if (action == HDA_GEN_PCM_ACT_PREPARE) {
-		spec->capture_init_count++;
-		myprintk("snd_hda_intel: command cs_8409_pcm_capture_pre_prepare_hook HOOK PREPARE nid 0x%02x init %d %d",hinfo->nid,spec->capture_init,spec->capture_init_count);
-
-		// for some reason this is being called twice within short time
-		// well great apparently its a feature this function can be called multiple times!!
-		// looking at examples and Alsa driver docs it appears the idea of this function is to set
-		// the stream parameters - so lets let it set the stream parameters every time
-		// but only do the main apple setup once
-
-		// so the first action for internal mike recording (via Quicktime)
-		// is a headphone sense
-		// followed by amp setup for playing - is this just a feature of Quicktime??
-		// maybe Quicktime just auto sets up play just in case
-		// we dont seem to have a headphone sense if we have already plugged in the headset
-		// not that we can do anything - except abort if no headset plugged in??
-
-		//if (hinfo->nid == 0x22)
-		//{
-		//	int retval;
-		//	retval = cs42l83_headphone_sense(codec);
-		//}
-
-
-		// I think this is the same for intmike or headset mike
-		//cs_8409_setup_stream_format(codec, hinfo->nid, stream_tag, format);
-
-                // it looks as though the above maybe the issue
-                // it appears hinfo->nid is now always the internal mike
-                // as far as I can see have_mike is only 1 if headset is plugged in - with mike of course
-                // so it may be an issue of dyn_adc_switch path vs Alt Analog path
-                if (hinfo->nid == 0x22) {
-                        if (spec->have_mike) {
-		                myprintk("snd_hda_intel: command cs_8409_pcm_capture_pre_prepare_hook hinfo nid is JACK INTERNAL MIC 0x%02x\n",hinfo->nid);
-                        } else {
-		                myprintk("snd_hda_intel: command cs_8409_pcm_capture_pre_prepare_hook hinfo nid is OK INTERNAL MIC 0x%02x\n",hinfo->nid);
-                        }
-                } else if (hinfo->nid == 0x1a) {
-		        myprintk("snd_hda_intel: command cs_8409_pcm_capture_pre_prepare_hook hinfo nid is HEAD MIC 0x%02x\n",hinfo->nid);
-                } else {
-		        myprintk("snd_hda_intel: command cs_8409_pcm_capture_pre_prepare_hook hinfo nid is UNKNOWN 0x%02x\n",hinfo->nid);
-                }
-                //if (spec->have_mike) {
-		//        cs_8409_store_stream_format(codec, 0x1a, stream_tag, format);
-                //} else {
-		//        cs_8409_store_stream_format(codec, hinfo->nid, stream_tag, format);
-                //}
-		cs_8409_store_stream_format(codec, hinfo->nid, stream_tag, format);
-
-		// ensure the setup is only done once
-		if (spec->capture_init_count == 1) {
-
-		        myprintk("snd_hda_intel: command cs_8409_pcm_capture_pre_prepare_hook hinfo nid 0x%02x jack present %d have mike %d\n",hinfo->nid, spec->jack_present, spec->have_mike);
-
-			// for the moment have junky test here
-			if (spec->jack_present) {
-				// NOTE - we may well not need this - not sure the capture prepare generates an unsol response
-				//spec->block_unsol = 1;
-				mutex_lock(&spec->i2ccodeblock_lock);
-				if (spec->have_mike)
-				{
-					// so it seems if we have a headset mike we always enable the
-					// headphones even if just capturing
-		                        myprintk("snd_hda_intel: command cs_8409_pcm_capture_pre_prepare_hook HOOK PREPARE play format setup %d",spec->headset_play_format_setup_needed);
-					if (spec->headset_play_format_setup_needed)
-					{
-						cs_8409_headplay_setup(codec);
-						spec->headset_play_format_setup_needed = 0;
-					}
-		                        myprintk("snd_hda_intel: command cs_8409_pcm_capture_pre_prepare_hook HOOK PREPARE capture format setup %d",spec->headset_capture_format_setup_needed);
-					if (spec->headset_capture_format_setup_needed)
-					{
-						cs_8409_headcapture_setup(codec);
-						spec->headset_capture_format_setup_needed = 0;
-					}
-				}
-				else
-				{
-#ifdef INTERNAL_MIKE_ONLY
-                                        // unfortunately this does not work nicely with have_mike headsets
-                                        // so for the moment only do this if this build flag is set
-                                        // initialize the internal mike if no headset mike
-                                        // so can capture from the internal mike
-                                        // has been tested and seems to work but I have not verified this
-					cs_8409_capture_setup(codec);
-#endif
-				}
-				mutex_unlock(&spec->i2ccodeblock_lock);
-				// NOTE - still not fixed linein/lineout working - this may need
-				// changing here
-			}
-			else
-				cs_8409_capture_setup(codec);
-		}
-
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook setup capture called");
-
-		spec->capturing = 0;
-
-
-		spec->capture_init = 1;
-	}
-}
-
-static void cs_8409_capture_pcm_hook(struct hda_pcm_stream *hinfo, struct hda_codec *codec, struct snd_pcm_substream *substream, int action)
-{
-
-        //struct cs8409_apple_spec *spec = codec->spec;
-
-        struct cs8409_apple_spec *spec = NULL;
-
-        myprintk_dbg("snd_hda_intel: command cs_8409_capture_pcm_hook HOOK init called");
-
-        //dump_stack();
-
-        myprintk_dbg("snd_hda_intel: command cs_8409_capture_pcm_hook HOOK init post stack");
-
-        // - so this seems to be the critical issue - this can apparently be called with a NULL codec!!!
-        // only thing to do seems to be to return!!
-        if (codec == NULL) {
-                struct hda_codec *badptr = NULL;
-                printk("snd_hda_intel: command cs_8409_capture_pcm_hook HOOK init  - CODEC NULL");
-                // so if we are here it looks as tho we have been called from call_hp_automute
-                // - in which the codec is the 1st arg
-                badptr = (struct hda_codec *) hinfo;
-                spec = badptr->spec;
-                printk("snd_hda_intel: cs_8409_capture_pcm_hook -  pcm_playback_hook %p", spec->gen.pcm_playback_hook);
-                printk("snd_hda_intel: cs_8409_capture_pcm_hook -   pcm_capture_hook %p", spec->gen.pcm_capture_hook);
-                printk("snd_hda_intel: cs_8409_capture_pcm_hook -   hp_automute_hook %p", spec->gen.hp_automute_hook);
-                printk("snd_hda_intel: cs_8409_capture_pcm_hook - line_automute_hook %p", spec->gen.line_automute_hook);
-                printk("snd_hda_intel: cs_8409_capture_pcm_hook - line_automute_hook %p", spec->gen.mic_autoswitch_hook);
-                printk("snd_hda_intel: command cs_8409_capture_pcm_hook HOOK init  - CODEC NULL exit");
-                return;
-        }
-        else
-	{
-                myprintk_dbg("snd_hda_intel: command cs_8409_capture_pcm_hook HOOK init  - CODEC NOT NULL");
-	}
-
-        //dump_stack();
-
-        spec = codec->spec;
-
-
-	// so now no setup is done here - we only check for unsolicited responses
-	// - we do do cleanup for the CLEANUP action
-
-	if (action == HDA_GEN_PCM_ACT_OPEN) {
-		//struct hda_cvt_setup_apple *p = NULL;
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook open");
-		spec->capture_init_count = 0;
-
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook open end");
-	} else if (action == HDA_GEN_PCM_ACT_PREPARE) {
-		// so this comes AFTER the stream format, frequency setup verbs are sent for the pcm stream
-		// note that this can be called multiple times apparently
-		// not clear what if any the differences are for those multiple calls
-		// - does mean we need to ensure we only do most operations once
-		// (most of the work is done in the pre prepare function)
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook HOOK PREPARE init %d",spec->capture_init);
-		// this is where we need to finally unset the block_unsol
-		// - which also means this is where we should check for unsolicited responses
-		//spec->block_unsol = 0;
-		//if (!list_empty(&spec->unsol_list))
-		//{
-		//	codec_info(codec, "cs_8409_capture_pcm_hook - performing UNSOL responses\n");
-		//	cs_8409_perform_external_device_unsolicited_responses(codec);
-		//}
-		spec->capturing = 1;
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook HOOK PREPARE end");
-	} else if (action == HDA_GEN_PCM_ACT_CLEANUP) {
-		// so this also comes AFTER the stream format, frequency cleanup verbs are sent for the pcm stream
-		int power_chk = 0;
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook HOOK CLEANUP");
-		power_chk = snd_hda_codec_read(codec, codec->core.afg, 0, AC_VERB_GET_POWER_STATE, 0);
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook power check 0x01 3 %d", power_chk);
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook jack_present %d\n",spec->jack_present);
-		// this is more equivalent to the cs_8409_capture_pcm_hook_cleanup_locked code
-		// and would block unsol responses during cs_8409_capture_cleanup in addition to cs_8409_headcapture_cleanup
-		mutex_lock(&spec->i2ccodeblock_lock);
-		// for the moment have junky test here
-		if (spec->jack_present)
-		{
-			// NOTE - we may well not need this - not sure the capture prepare generates an unsol response
-			// for the moment I think this works for both MB 14,1 and 14,3 - same hda and headphone chip
-			// note that so far only the headphone chip seems to generate unsol responses usually
-			//spec->block_unsol = 1;
-			//mutex_lock(&spec->i2ccodeblock_lock);
-			if (spec->headset_capture_format_setup_needed == 0)
-			{
-				cs_8409_headcapture_cleanup(codec);
-				spec->headset_capture_format_setup_needed = 1;
-			}
-			if (!spec->playing)
-			{
-				if (spec->headset_play_format_setup_needed == 0)
-				{
-					cs_8409_headplay_cleanup(codec);
-					spec->headset_play_format_setup_needed = 1;
-				}
-			}
-			//mutex_unlock(&spec->i2ccodeblock_lock);
-		}
-                else
-		        cs_8409_capture_cleanup(codec);
-		mutex_unlock(&spec->i2ccodeblock_lock);
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook done capture cleanup");
-		//spec->block_unsol = 0;
-		//if (!list_empty(&spec->unsol_list))
-		//{
-		//	codec_info(codec, "cs_8409_capture_pcm_hook - performing UNSOL responses\n");
-		//	cs_8409_perform_external_device_unsolicited_responses(codec);
-		//}
-		spec->capture_init_count = 0;
-		// not sure of this position yet
-		spec->capturing = 0;
-		power_chk = snd_hda_codec_read(codec, codec->core.afg, 0, AC_VERB_GET_POWER_STATE, 0);
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook power check 0x01 4 %d", power_chk);
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook HOOK CLEANUP end");
-	} else if (action == HDA_GEN_PCM_ACT_CLOSE) {
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook close");
-		myprintk("snd_hda_intel: command cs_8409_capture_pcm_hook close end");
 	}
 
 }

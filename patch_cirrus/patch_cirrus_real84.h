@@ -2867,7 +2867,7 @@ static int cs_8409_boot_setup_real(struct hda_codec *codec)
                                 // just before enable buttons is where we switch inputs on plugin
                                 // note that this is just telling Alsa the input source has changed
                                 // - no changes to audio setup at all
-                                switch_input_src(codec);
+                                cs_8409_jack_input(codec, true);
 
 
                                 //#10040:  cs_8409_headset_mike_buttons_enable
@@ -3249,11 +3249,11 @@ static void cs_8409_playstop_real(struct hda_codec *codec)
         cs_8409_amps_disable_streaming(codec);
 
 
-        //snd_hda_codec_write(codec, codec->core.afg, 0, AC_VERB_SET_POWER_STATE, 0x00000003); // 0x00170503
-        hda_set_node_power_state(codec, codec->core.afg, AC_PWRST_D3);
-
-        // weird - why set the inputs to powered off when stop playing??
-        cs_8409_inputs_power_nids_off(codec);
+        /* Playback and capture share the audio function group. */
+        if (!spec->capturing) {
+                hda_set_node_power_state(codec, codec->core.afg, AC_PWRST_D3);
+                cs_8409_inputs_power_nids_off(codec);
+        }
 
 
         // this is now going to run under mutex lock set in cs_8409_pcm_playback_pre_prepare_hook so nothing needed here
@@ -3279,9 +3279,6 @@ static void cs_8409_capture_real(struct hda_codec *codec)
         // so I have seen an UNSOL response in cs_8409_playstop_real
         // which suggests need to block responses here
         //spec->block_unsol = 1;
-
-        // this is now going to run under mutex lock set in cs_8409_pcm_capture_pre_prepare_hook so nothing needed here
-
 
         //cs_8409_capture_data(codec);
 
@@ -3317,8 +3314,6 @@ static void cs_8409_capture_real(struct hda_codec *codec)
         //cs_8409_intmike_volume_setup - (no change)
         //cs_8409_linein_volume_setup - (no change)
 
-
-        // this is now going to run under mutex lock set in cs_8409_pcm_capture_pre_prepare_hook so nothing needed here
 
         // dont think we need this - the unsol responses should be run by the workqueue
 
@@ -3381,9 +3376,6 @@ static void cs_8409_capturestop_real(struct hda_codec *codec)
         // which suggests need to block responses here
         //spec->block_unsol = 1;
 
-        // this is now going to run under mutex lock set in cs_8409_pcm_capture_pre_prepare_hook so nothing needed here
-
-
         mycodec_info(codec, "command cs_8409_capturestop_real start");
 
         //cs_8409_capturestop_data(codec);
@@ -3436,8 +3428,6 @@ static void cs_8409_capturestop_real(struct hda_codec *codec)
         //cs_8409_disable_amps12
         //cs_8409_disable_amps34
 
-
-        // this is now going to run under mutex lock set in cs_8409_pcm_capture_pre_prepare_hook so nothing needed here
 
         // dont think we need this - the unsol responses should be run by the workqueue
 
@@ -4788,6 +4778,7 @@ static void cs_8409_plugin_event_continued(struct hda_codec *codec)
 
 
                         cs_8409_enable_headset_streaming(codec);
+                        spec->headset_play_format_setup_needed = 0;
 
 
                         // the following is just cs_8409_enable_headset_streaming
@@ -4837,7 +4828,7 @@ static void cs_8409_plugin_event_continued(struct hda_codec *codec)
 
                 }
 
-                // NOTA BENE - no concept/implementation of plugging in while capturing!!
+
 
                 mycodec_info(codec, "cs_8409_plugin_event_continued headset_phase %d\n", spec->headset_phase);
 
@@ -4849,7 +4840,8 @@ static void cs_8409_plugin_event_continued(struct hda_codec *codec)
                 {
 
                         // ensure the intmike/linein nids are powered off
-                        cs_8409_inputs_power_nids_off(codec);
+                        if (!spec->capturing)
+                                cs_8409_inputs_power_nids_off(codec);
 
 
                         retval = cs42l83_headphone_sense(codec);
@@ -4863,38 +4855,9 @@ static void cs_8409_plugin_event_continued(struct hda_codec *codec)
 
                         if (spec->have_mike)
                         {
-                                if (spec->capturing)
-                                {
-                                        dev_info(hda_codec_dev(codec), "cs_8409_plugin_event_continued PLUGIN WHILE CAPTURING UNIMPLEMENTED!!\n");
-                                }
-
-                                // this is just calling this routine
-                                //cs_8409_headset_mike_setup_nouse
-
-                                cs_8409_intmike_linein_disable(codec);
-
-                                // is this a good position to switch the inputs??
-                                switch_input_src(codec);
-
-                                // confirmed that if do a second recording we get a full setup as for playing above
-                                // - so why not just enable when we capture??
-                                // (only plausible reason so far is to reduce setup time because of the long time
-                                //  to send the i2c commands??)
-                                // NOTE - this is complicated because on OSX it appears the headphone setup is always
-                                //        done - even if just capturing
-                                //        going with OSX way and doing the headphone setup as well
-
-                                // so this is a problem - at this point we dont have a stream
-                                // so our format is null
-                                // what to do??
-                                // now moving all this setup into the actual capture setup
-                                // - as did with the play setup
-
-                                //cs_8409_headset_mike_streaming_preplay(codec, 1);
-
-                                //spec->headset_presetup_done = 1;
-
-
+                                if (!spec->capturing)
+                                        cs_8409_intmike_linein_disable(codec);
+                                cs_8409_jack_input(codec, true);
                                 cs_8409_headset_mike_buttons_enable(codec);
 
                         }
@@ -5142,12 +5105,13 @@ static void cs_8409_headset_type_detect_event(struct hda_codec *codec)
                         // error!!
         }
 
+        /* A new detection result supersedes any previous headset. */
+        spec->have_mike = headset_type == 0x00 || headset_type == 0x01;
         if (headset_type == 0x00)
         {
                 // 0x74df1
                 // goto 0x74ee2
                 spec->headset_type = 1;
-                spec->have_mike = 1;
                 dev_info(hda_codec_dev(codec), "cs_8409_headset_type_detect_event headset has mike!!\n");
         }
         else if (headset_type == 0x01)
@@ -5156,7 +5120,6 @@ static void cs_8409_headset_type_detect_event(struct hda_codec *codec)
                 // insert Mikey event 0xfe
                 // goto 0x74ee2
                 spec->headset_type = 2;
-                spec->have_mike = 1;
                 dev_info(hda_codec_dev(codec), "cs_8409_headset_type_detect_event headset has mike!!\n");
                 }
         else if (headset_type == 0x02)
@@ -5538,6 +5501,10 @@ static void cs_8409_unplug_handle_disconnect(struct hda_codec *codec)
                 // - but with 100 ms wait later seems to fix it
 
                 // silly me - we must update this here so jack_detect_update in jack_report_sync will determine the headset has been unplugged
+                /* Pause only the disconnected ADC. Preserve the running PCM
+                 * tag and format until the speaker/codec reset is complete. */
+                if (spec->gen.cur_adc == CS8409_HEADSET_ADC)
+                        cs_8409_stop_capture(codec);
                 spec->jack_present = 0;
 
                 // try setting ALL jacks dirty - likely not needed
@@ -5660,7 +5627,7 @@ static void cs_8409_unplug_handle_disconnect(struct hda_codec *codec)
                 //unplug_sync_converters2_on(codec);
 
 
-                if (!(spec->have_mike))
+                if (!spec->have_mike && !spec->capturing)
                 {
                         cs_8409_inputs_power_nids_off(codec);
                 }
@@ -5694,25 +5661,21 @@ static void cs_8409_unplug_handle_disconnect(struct hda_codec *codec)
 
                                 cs42l83_headset_amp_disable_and_mike_format_setup_disable(codec);
 
-                                // is this a good position to switch the inputs??
-                                switch_input_src(codec);
-
-                                //unplug23_intmike_linein_resetup(codec);
-
-                                cs_8409_intmike_linein_resetup(codec);
+                                if (!spec->capturing)
+                                        cs_8409_intmike_linein_resetup(codec);
 
                                 mycodec_info(codec, "cs_8409_unplug_handle_disconnect headset have mike end\n");
                         }
 
                         if (spec->playing)
                         {
-                                if (!(spec->have_mike))
+                                if (!spec->have_mike && !spec->capturing)
                                 {
                                         cs_8409_inputs_power_nids_off(codec);
                                 }
                         }
 
-                        if (spec->have_mike)
+                        if (spec->have_mike && !spec->capturing)
                                 cs_8409_inputs_power_nids_off(codec);
 
 
@@ -5745,6 +5708,8 @@ static void cs_8409_unplug_handle_disconnect(struct hda_codec *codec)
         spec->headset_capture_format_setup_needed = 1;
 
         spec->headset_presetup_done = 0;
+
+        cs_8409_jack_input(codec, false);
 
         mycodec_info(codec, "cs_8409_unplug_handle_disconnect jack_present %d\n", spec->jack_present);
 
@@ -6076,20 +6041,6 @@ static void cs_8409_enable_headset_mike_streaming(struct hda_codec *codec)
         //cs42l83_headset_mike_pin_enable(codec);
         //cs42l83_headset_mike_format_setup_enable(codec, 0, 1);
 
-
-        // this is all done in the capture hook after this call
-        //read_gpio_status
-        //read_gpio_status
-        //cs42l83_read_status_and_clear_interrupt
-        //read_gpio_status
-        //cs42l83_disambiguate_ur_from_int
-        //read_gpio_status
-        //read_gpio_status
-        //read_gpio_status
-        //cs42l83_read_status_and_clear_interrupt
-        //read_gpio_status
-        //cs42l83_disambiguate_ur_from_int
-        //read_gpio_status
 
         mycodec_info(codec, "cs_8409_enable_headset_mike_streaming end\n");
 }
