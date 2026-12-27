@@ -1,5 +1,52 @@
 # snd_hda_macbookpro
 
+## Local notes: sound after sleep (MacBookPro14,1)
+
+*These notes are for this laptop only and are not part of the upstream README.*
+
+**Problem:** deep sleep (S3) cuts power to the audio chip and speaker amps. The original driver only set them up
+at boot, so the speakers were silent after waking.
+
+**Fix:** this folder is on the local branch `resume-fix`, which is upstream
+[PR #249](https://github.com/davidjo/snd_hda_macbookpro/pull/249) at commit `200489c`. On waking, the driver checks
+whether the chip lost its setup and, if so, runs the setup again.
+
+**Status:** installed through DKMS on 2026-12-26 for kernel 7.0.0-44-generic. Sound worked after one short deep sleep.
+Long sleeps and headphones have not been tested yet.
+
+**Kernel updates:** DKMS builds from this folder (`/usr/src/snd_hda_macbookpro-0.1` links here), so new kernels should
+get the fix automatically. Keep the folder here and on `resume-fix` until the PR is merged. A major kernel upgrade,
+such as 7.3, may need a newer version of the driver.
+
+**If sound is silent after waking,** run this before rebooting:
+```
+journalctl -k -b | grep -E "PM: suspend|lost_state|save_gpio|FAILED"
+```
+A good wake logs `codec lost its setup ... running the boot setup again`.
+
+**When PR #249 is merged,** switch back to upstream (the first command deletes these notes):
+```
+git restore README.md
+git switch master
+git pull
+```
+Then rebuild and reboot. The `remove` is needed because DKMS won't rebuild a version it has already built:
+```
+sudo dkms remove snd_hda_macbookpro/0.1 -k $(uname -r)
+sudo dkms install snd_hda_macbookpro/0.1 -k $(uname -r)
+dkms status
+```
+
+**To go back to the old driver,** without the fix (this also deletes these notes):
+```
+git restore README.md
+git switch master
+git stash pop
+```
+Then rebuild and reboot as above. The stash holds the old local `dkms.conf` edit, which is only needed for this and only
+if `master` has not been updated since.
+
+
 This is a kernel driver for sound on Macs with Cirrus 8409 HDA chips.
 Sound output is now reasonably complete and integrated with Linux.
 Sound input still needs work.
