@@ -27,7 +27,7 @@ done
 # Set UNAME prioritizing -k flag, then positional argument $1, and finally falling back to uname -r
 UNAME=${TARGET_UNAME:-${1:-$(uname -r)}}
 
-kernel_version=$(echo $UNAME | cut -d '-' -f1)  #ie 5.2.7
+kernel_version=$(echo $UNAME | cut -d '-' -f1 | cut -d '+' -f1)  #ie 5.2.7
 major_version=$(echo $kernel_version | cut -d '.' -f1)
 minor_version=$(echo $kernel_version | cut -d '.' -f2)
 major_minor=${major_version}${minor_version}
